@@ -1,6 +1,6 @@
 import { usePermissions } from '../lib/auth';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { CalendarClock, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { CalendarClock, Pencil, Play, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import type { BackupTarget, ScheduleInput, ScheduleStep, ScheduledAction, ScheduledTask } from '../api/types';
 import { Button } from './ui/button';
@@ -133,6 +133,19 @@ export function SchedulesPanel({ serverId }: { serverId: string }) {
     finally { setBusy(false); }
   }
 
+  async function runNow(task: ScheduledTask) {
+    if (!(await confirm(`Run “${task.name}” (${actions[task.action].toLowerCase()}) now? Its schedule and next run are not changed.`, { title: 'Run task now', confirmLabel: 'Run now' }))) return;
+    setBusy(true); setError(null);
+    try {
+      const updated = await api.runSchedule(serverId, task.id);
+      revision.current++;
+      setTasks((previous) => previous.map((item) => item.id === updated.id ? updated : item));
+      // Refresh soon so short tasks show their result without waiting for the 15-second poll.
+      setTimeout(() => setReload((value) => value + 1), 3000);
+    } catch (err) { setError(errorMessage(err, 'Could not run this task. Try again.')); }
+    finally { setBusy(false); }
+  }
+
   async function remove(task: ScheduledTask) {
     if (!(await confirm(`Delete “${task.name}”? This stops future runs. A task already running will finish.`, { title: 'Delete schedule', confirmLabel: 'Delete schedule', destructive: true }))) return;
     setBusy(true); setError(null);
@@ -189,7 +202,7 @@ export function SchedulesPanel({ serverId }: { serverId: string }) {
             <li key={task.id} className="space-y-3 p-4 sm:p-5">
               <div className="flex flex-col items-start justify-between gap-3 sm:flex-row">
                 <div className="min-w-0 flex-1 space-y-1"><h3 className="break-words font-semibold">{task.name}</h3><p className="text-sm text-muted-foreground">{actions[task.action]} · {frequencyLabel(task.cron)}{task.action === 'backup' && ` · ${backupTargets[task.backup_target]}`}{task.action === 'chain' && ` · ${task.steps?.length ?? 0} steps`}</p>{task.action === 'command' && <code className="block break-all text-sm">{task.command}</code>}{task.action === 'chain' && <ol className="list-decimal space-y-1 pl-5 pt-2 text-sm" aria-label={`Steps for ${task.name}`}>{task.steps?.map((step, index) => <li key={index} className="break-words pl-1">{step.action === 'command' ? <code className="break-all">{stepLabel(step)}</code> : stepLabel(step)}</li>)}</ol>}</div>
-                <div className="flex shrink-0 items-center gap-2"><span className="text-xs text-muted-foreground">{task.enabled ? 'Enabled' : 'Paused'}</span><Switch checked={task.enabled} disabled={!canManage || busy || !!editing} aria-label={`Enable ${task.name}`} onCheckedChange={() => void toggle(task)} /><Button variant="ghost" size="icon" disabled={!canManage || busy || !!editing} aria-label={`Edit ${task.name}`} onClick={() => open(task)}><Pencil className="h-4 w-4" /></Button><Button variant="ghost" size="icon" disabled={!canManage || busy || !!editing} aria-label={`Delete ${task.name}`} onClick={() => void remove(task)}><Trash2 className="h-4 w-4" /></Button></div>
+                <div className="flex shrink-0 items-center gap-2"><span className="text-xs text-muted-foreground">{task.enabled ? 'Enabled' : 'Paused'}</span><Switch checked={task.enabled} disabled={!canManage || busy || !!editing} aria-label={`Enable ${task.name}`} onCheckedChange={() => void toggle(task)} /><Button variant="ghost" size="icon" disabled={!canManage || busy || !!editing || task.last_status === 'running'} aria-label={`Run ${task.name} now`} title="Run now" onClick={() => void runNow(task)}><Play className="h-4 w-4" /></Button><Button variant="ghost" size="icon" disabled={!canManage || busy || !!editing} aria-label={`Edit ${task.name}`} onClick={() => open(task)}><Pencil className="h-4 w-4" /></Button><Button variant="ghost" size="icon" disabled={!canManage || busy || !!editing} aria-label={`Delete ${task.name}`} onClick={() => void remove(task)}><Trash2 className="h-4 w-4" /></Button></div>
               </div>
               <div className="flex flex-wrap gap-x-6 gap-y-2 text-xs text-muted-foreground"><span className="break-all"><code>{task.cron}</code> · {task.timezone}</span><span>Next run: <span className="font-medium text-foreground">{task.enabled ? localTime(task.next_run_at, task.timezone) : 'Paused'}</span></span><span>Last result: <span className={task.last_status === 'failed' ? 'font-medium text-destructive' : 'font-medium text-foreground'}>{({ success: 'Succeeded', failed: 'Failed', running: 'Running', skipped: 'Skipped', '': 'Not run yet' })[task.last_status]}</span>{task.last_run_at && ` · ${localTime(task.last_run_at, task.timezone)}`}</span></div>
               {task.last_error && <p className={`break-words text-sm ${task.last_status === 'failed' ? 'text-destructive' : 'text-muted-foreground'}`}>{task.last_error}</p>}
@@ -197,7 +210,7 @@ export function SchedulesPanel({ serverId }: { serverId: string }) {
           ))}
         </ul>
       )}
-      <p className="max-w-prose text-xs leading-relaxed text-muted-foreground">The panel must stay online to run tasks. Missed runs are skipped after downtime. Pausing prevents future runs; a task already running will finish.</p>
+      <p className="max-w-prose text-xs leading-relaxed text-muted-foreground">The panel must stay online to run tasks. Missed runs are skipped after downtime. Pausing prevents future runs; a task already running will finish. Run now starts a task immediately, even when paused, without changing its schedule.</p>
     </section>
   );
 }

@@ -197,6 +197,7 @@ a container.
 - Edit, pause/resume, and delete tasks; inspect the next run, last result, and error details. Console commands require a running server. Restart follows the manual restart behavior and also starts a stopped server.
 - Backup tasks let you choose **Panel default**, **Local disk**, or **Remote (S3)** storage and use the server’s retention policy, with the same progress, notifications, and stop/resume behavior as manual backups. Remote backups use the panel’s configured S3-compatible endpoint and bucket. Existing automatic backup settings migrate to schedule entries, preserving enabled or paused state, minute intervals, and the panel’s default storage. New servers start with an enabled 12-hour backup schedule. Manage all automatic backups in **Schedules**; the old server backup settings are replaced by schedule tasks.
 - Schedules persist in SQLite and run while the panel is online, within the five-second polling cadence. Missed runs are skipped after panel downtime. A task cannot overlap its own previous execution within the panel process, and pausing or deleting a task leaves an already running execution to finish. Failed runs are recorded and wait for the next scheduled occurrence.
+- Select **Run now** (▶) on a task to run it immediately, including paused tasks. The result appears as the task’s last result, and its schedule and next run are unchanged. A task cannot be run manually while it is already running.
 
 ### App and user settings
 
@@ -763,6 +764,7 @@ On PATCH, omit `access` to preserve permissions. An included `access` object rep
 | `POST` | `/api/servers/:id/schedules` | Create a task with `name`, `action` (`backup`, `command`, `start`, `stop`, `restart`, `chain`), `command` (for command tasks), optional `backup_target` (`""` for panel default, `local`, or `s3`; backup tasks only), `steps` (for chains; see below), `cron`, optional `timezone` (defaults to `TZ`), and optional `enabled` (defaults to true). |
 | `PUT` | `/api/servers/:id/schedules/:scheduleId` | Replace task configuration; include `enabled`. |
 | `PATCH` | `/api/servers/:id/schedules/:scheduleId` | Pause or resume with `{"enabled": false}` or `{"enabled": true}`. |
+| `POST` | `/api/servers/:id/schedules/:scheduleId/run` | Run a task now, even when paused, without changing its next run. Returns `202` with the task marked `running`; returns `409` if that task is already running. |
 | `DELETE` | `/api/servers/:id/schedules/:scheduleId` | Delete a task and cancel its future runs. |
 
 For `action: "chain"`, supply an ordered `steps` array of 1–50 objects. Each step has an `action` of `command`, `backup`, `start`, `stop`, `restart`, or `delay`. Command steps require `command`; backup steps accept optional `backup_target`; delay steps require integer `delay_seconds` from 1 to 3600. Nested chains are rejected. For example:

@@ -199,6 +199,17 @@ export function handleMockRequest<T>(path: string, init: RequestInit = {}): T | 
     } as T;
   }
 
+  const runSchedule = path.match(/^\/api\/servers\/([^/]+)\/schedules\/([^/]+)\/run$/);
+  if (runSchedule && init.method === 'POST') {
+    const [, serverId, scheduleId] = runSchedule;
+    const previous = mockSchedules.find((task) => task.id === scheduleId && task.server_id === serverId);
+    if (!previous) throw new Error('schedule not found');
+    // Demo mode records a successful run without dispatching anything.
+    const task: ScheduledTask = { ...previous, last_run_at: new Date().toISOString(), last_status: 'success', last_error: '' };
+    mockSchedules = mockSchedules.map((item) => item.id === task.id ? task : item);
+    return task as T;
+  }
+
   const schedulePath = path.match(/^\/api\/servers\/([^/]+)\/schedules(?:\/([^/]+))?$/);
   if (schedulePath) {
     const [, serverId, scheduleId] = schedulePath;

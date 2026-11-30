@@ -112,6 +112,7 @@ func main() {
 		Servers:       serverStore,
 		Backups:       backupStore,
 		Schedules:     scheduleStore,
+		Scheduler:     taskScheduler,
 		Users:         users,
 		Sessions:      sessions,
 		Passkeys:      passkeys,

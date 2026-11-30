@@ -35,6 +35,7 @@ type Server struct {
 	servers       *servers.Store
 	backups       *backups.Store
 	schedules     *schedules.Store
+	scheduler     *schedules.Scheduler
 	users         *auth.Users
 	sessions      *auth.Manager
 	passkeys      *auth.Passkeys
@@ -57,6 +58,7 @@ type Options struct {
 	Servers       *servers.Store
 	Backups       *backups.Store
 	Schedules     *schedules.Store
+	Scheduler     *schedules.Scheduler // runs tasks on demand; nil disables manual runs
 	Users         *auth.Users
 	Sessions      *auth.Manager
 	Passkeys      *auth.Passkeys
@@ -99,6 +101,7 @@ func New(opts Options) http.Handler {
 		servers:       opts.Servers,
 		backups:       opts.Backups,
 		schedules:     opts.Schedules,
+		scheduler:     opts.Scheduler,
 		users:         opts.Users,
 		sessions:      opts.Sessions,
 		passkeys:      opts.Passkeys,
@@ -210,6 +213,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/servers/{id}/schedules", s.requirePermission("schedules.manage", s.wrapJSON(s.handleCreateSchedule)))
 	s.mux.HandleFunc("PUT /api/servers/{id}/schedules/{scheduleId}", s.requirePermission("schedules.manage", s.wrapJSON(s.handleUpdateSchedule)))
 	s.mux.HandleFunc("PATCH /api/servers/{id}/schedules/{scheduleId}", s.requirePermission("schedules.manage", s.wrapJSON(s.handleToggleSchedule)))
+	s.mux.HandleFunc("POST /api/servers/{id}/schedules/{scheduleId}/run", s.requirePermission("schedules.manage", s.wrapJSON(s.handleRunSchedule)))
 	s.mux.HandleFunc("DELETE /api/servers/{id}/schedules/{scheduleId}", s.requirePermission("schedules.manage", s.wrapJSON(s.handleDeleteSchedule)))
 	s.mux.HandleFunc("GET /api/servers/{id}/tasks/progress", s.requirePermission("servers.view", s.wrapJSON(s.handleTaskProgress)))
 	s.mux.HandleFunc("GET /api/servers/{id}/tasks/events", s.requirePermission("servers.view", s.handleTaskEvents))

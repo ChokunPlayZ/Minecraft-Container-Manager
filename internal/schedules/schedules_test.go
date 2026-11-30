@@ -302,6 +302,54 @@ func TestNoOverlapAndPause(t *testing.T) {
 	}
 }
 
+func TestRunNowRunsPausedTaskWithoutChangingSchedule(t *testing.T) {
+	store, _ := testStore(t)
+	ctx := context.Background()
+	task, err := store.Create(ctx, "server-1", taskInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task, err = store.SetEnabled(ctx, "server-1", task.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	started, finish := make(chan struct{}), make(chan struct{})
+	scheduler := NewScheduler(store, func(context.Context, Task) error { calls.Add(1); close(started); <-finish; return nil }, nil)
+	if _, err := scheduler.RunNow(ctx, "server-1", task.ID); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("before start: %v", err)
+	}
+	scheduler.Start()
+	running, err := scheduler.RunNow(ctx, "server-1", task.ID)
+	if err != nil || running.LastStatus != "running" {
+		t.Fatalf("run now: %+v %v", running, err)
+	}
+	<-started
+	if _, err := scheduler.RunNow(ctx, "server-1", task.ID); !errors.Is(err, ErrRunning) {
+		t.Fatalf("overlapping manual run: %v", err)
+	}
+	if _, err := scheduler.RunNow(ctx, "server-2", task.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("other server: %v", err)
+	}
+	close(finish)
+	// Wait for the result before stopping; Stop cancels in-flight runs.
+	var got Task
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if got, err = store.Get(ctx, "server-1", task.ID); err != nil || got.LastStatus != "running" {
+			break
+		}
+	}
+	scheduler.Stop()
+	if calls.Load() != 1 {
+		t.Fatalf("calls: %d", calls.Load())
+	}
+	if err != nil || got.LastStatus != "success" || got.LastRunAt == "" || got.Enabled || got.NextRunAt != task.NextRunAt {
+		t.Fatalf("after manual run: %+v %v", got, err)
+	}
+	if _, err := scheduler.RunNow(ctx, "server-1", task.ID); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("after stop: %v", err)
+	}
+}
+
 func TestStartupSkipsMissedRunsAndPanicIsRecorded(t *testing.T) {
 	store, _ := testStore(t)
 	ctx := context.Background()

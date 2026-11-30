@@ -89,6 +89,10 @@ func TestScheduleEndpoints(t *testing.T) {
 	if err := json.Unmarshal(list.Body.Bytes(), &body); err != nil || len(body.Schedules) != 1 || body.Schedules[0].Command != "save-all" || body.DefaultTimezone != "Asia/Bangkok" {
 		t.Fatalf("list: %s %v", list.Body.String(), err)
 	}
+	request("POST", path+"/run", "", false, true, 401)
+	request("POST", path+"/run", "", true, false, 403)
+	// The test handler has no scheduler, so manual runs report it unavailable.
+	request("POST", path+"/run", "", true, true, 503)
 	request("DELETE", path, "", true, true, 200)
 	request("DELETE", path, "", true, true, 404)
 	empty := request("GET", base, "", true, false, 200)

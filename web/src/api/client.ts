@@ -184,6 +184,7 @@ export const api = {
   createSchedule: (id: string, input: ScheduleInput) => request<ScheduledTask>(`/api/servers/${id}/schedules`, { method: 'POST', body: JSON.stringify(input) }),
   updateSchedule: (id: string, scheduleId: string, input: ScheduleInput) => request<ScheduledTask>(`/api/servers/${id}/schedules/${scheduleId}`, { method: 'PUT', body: JSON.stringify(input) }),
   setScheduleEnabled: (id: string, scheduleId: string, enabled: boolean) => request<ScheduledTask>(`/api/servers/${id}/schedules/${scheduleId}`, { method: 'PATCH', body: JSON.stringify({ enabled }) }),
+  runSchedule: (id: string, scheduleId: string) => request<ScheduledTask>(`/api/servers/${id}/schedules/${scheduleId}/run`, { method: 'POST' }),
   deleteSchedule: (id: string, scheduleId: string) => request<{ ok: boolean }>(`/api/servers/${id}/schedules/${scheduleId}`, { method: 'DELETE' }),
   onboardingStatus: () => request<{ onboarding_required: boolean }>('/api/onboarding/status'),
 

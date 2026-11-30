@@ -2,10 +2,16 @@ package schedules
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"sync"
 	"time"
+)
+
+var (
+	ErrRunning     = errors.New("this task is already running")
+	ErrUnavailable = errors.New("the task scheduler is not running")
 )
 
 // Execute uses the same server actions as interactive API requests.
@@ -15,7 +21,9 @@ type Scheduler struct {
 	store   *Store
 	execute Execute
 	logger  *log.Logger
+	ctx     context.Context
 	cancel  context.CancelFunc
+	stopped bool
 	done    chan struct{}
 	workers sync.WaitGroup
 	mu      sync.Mutex
@@ -31,7 +39,9 @@ func NewScheduler(store *Store, execute Execute, logger *log.Logger) *Scheduler 
 
 func (s *Scheduler) Start() {
 	ctx, cancel := context.WithCancel(context.Background())
-	s.cancel, s.done = cancel, make(chan struct{})
+	s.mu.Lock()
+	s.ctx, s.cancel, s.done, s.stopped = ctx, cancel, make(chan struct{}), false
+	s.mu.Unlock()
 	go func() {
 		defer close(s.done)
 		if _, err := s.store.db.ExecContext(ctx, `UPDATE scheduled_tasks SET last_status='failed', last_error='Interrupted when the panel stopped.' WHERE last_status='running'`); err != nil {
@@ -53,9 +63,14 @@ func (s *Scheduler) Start() {
 }
 
 func (s *Scheduler) Stop() {
+	s.mu.Lock()
 	if s.cancel == nil {
+		s.mu.Unlock()
 		return
 	}
+	// Mark stopped under the lock so RunNow cannot add workers after Wait starts.
+	s.stopped = true
+	s.mu.Unlock()
 	s.cancel()
 	<-s.done
 	s.workers.Wait()
@@ -113,6 +128,47 @@ func (s *Scheduler) tick(ctx context.Context, now time.Time, startup bool) {
 		s.workers.Add(1)
 		go s.run(ctx, task)
 	}
+}
+
+// RunNow starts a task immediately, outside its schedule. It runs even when the
+// task is paused and leaves the next scheduled run unchanged. The task executes
+// in the background; the returned task shows it as running.
+func (s *Scheduler) RunNow(ctx context.Context, serverID, id string) (Task, error) {
+	task, err := s.store.Get(ctx, serverID, id)
+	if err != nil {
+		return Task{}, err
+	}
+	s.mu.Lock()
+	if s.ctx == nil || s.stopped {
+		s.mu.Unlock()
+		return Task{}, ErrUnavailable
+	}
+	if s.running[task.ID] {
+		s.mu.Unlock()
+		return Task{}, ErrRunning
+	}
+	s.running[task.ID] = true
+	s.mu.Unlock()
+	started := stamp(time.Now())
+	if _, err := s.store.db.ExecContext(ctx, `UPDATE scheduled_tasks SET last_run_at=?, last_status='running', last_error='' WHERE id=? AND server_id=?`, started, task.ID, serverID); err != nil {
+		s.mu.Lock()
+		delete(s.running, task.ID)
+		s.mu.Unlock()
+		return Task{}, fmt.Errorf("record manual start: %w", err)
+	}
+	s.mu.Lock()
+	if s.stopped {
+		delete(s.running, task.ID)
+		s.mu.Unlock()
+		return Task{}, ErrUnavailable
+	}
+	s.workers.Add(1)
+	runCtx := s.ctx
+	s.mu.Unlock()
+	// Run under the scheduler's lifetime, not the request's, so it outlives the HTTP call.
+	go s.run(runCtx, task)
+	task.LastRunAt, task.LastStatus, task.LastError = started, "running", ""
+	return task, nil
 }
 
 func (s *Scheduler) run(parent context.Context, task Task) {

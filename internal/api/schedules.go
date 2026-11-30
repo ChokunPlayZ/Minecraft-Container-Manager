@@ -11,6 +11,10 @@ func (s *Server) scheduleError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, schedules.ErrNotFound), errors.Is(err, schedules.ErrServerNotFound):
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
+	case errors.Is(err, schedules.ErrRunning):
+		writeError(w, http.StatusConflict, "schedule_running", err.Error())
+	case errors.Is(err, schedules.ErrUnavailable):
+		writeError(w, http.StatusServiceUnavailable, "scheduler_unavailable", err.Error())
 	case errors.Is(err, schedules.ErrInvalid):
 		writeError(w, http.StatusBadRequest, "invalid_schedule", err.Error())
 	default:
@@ -81,4 +85,19 @@ func (s *Server) handleDeleteSchedule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// handleRunSchedule starts a task now without changing its schedule. The run
+// continues in the background and reports its result like a scheduled run.
+func (s *Server) handleRunSchedule(w http.ResponseWriter, r *http.Request) {
+	if s.scheduler == nil {
+		s.scheduleError(w, schedules.ErrUnavailable)
+		return
+	}
+	task, err := s.scheduler.RunNow(r.Context(), r.PathValue("id"), r.PathValue("scheduleId"))
+	if err != nil {
+		s.scheduleError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, task)
 }
