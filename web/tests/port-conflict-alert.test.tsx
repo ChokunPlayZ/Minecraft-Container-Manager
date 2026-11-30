@@ -139,7 +139,29 @@ describe('Port Conflict Alerting across Frontend Components', () => {
   });
 
   describe('ServerSettings', () => {
-    it('displays conflict alert when hostPort matches another server extra port', async () => {
+    it('displays conflict alert when hostPort matches another server port on the same protocol', async () => {
+      render(
+        <ServerSettings
+          server={mockServers[1]}
+          onSaved={vi.fn()}
+        />
+      );
+
+      await waitFor(() => {
+        expect(api.listServers).toHaveBeenCalled();
+      });
+
+      const portInput = screen.getByLabelText(/game port \(host\)/i) as HTMLInputElement;
+      fireEvent.change(portInput, { target: { value: '25565' } });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('host-port-conflict-alert')).toBeInTheDocument();
+      });
+
+      expect(screen.getByText(/already in use by server "Paper Survival"/i)).toBeInTheDocument();
+    });
+
+    it('does not flag a TCP game port that another server only uses over UDP', async () => {
       render(
         <ServerSettings
           server={mockServers[1]}
@@ -155,10 +177,40 @@ describe('Port Conflict Alerting across Frontend Components', () => {
       fireEvent.change(portInput, { target: { value: '19132' } });
 
       await waitFor(() => {
-        expect(screen.getByTestId('host-port-conflict-alert')).toBeInTheDocument();
+        expect(api.availablePorts).toHaveBeenCalled();
       });
+      expect(screen.queryByTestId('host-port-conflict-alert')).not.toBeInTheDocument();
+    });
 
-      expect(screen.getByText(/already in use by server "Paper Survival"/i)).toBeInTheDocument();
+    it('allows the same additional host port once per protocol', async () => {
+      const server: Server = {
+        ...mockServers[1],
+        extra_ports: [
+          { id: 'tcp', description: 'Voice TCP', host_port: 3333, container_port: 3333, protocol: 'tcp' },
+          { id: 'udp', description: 'Voice UDP', host_port: 3333, container_port: 3333, protocol: 'udp' },
+        ],
+      };
+      render(<ServerSettings server={server} onSaved={vi.fn()} />);
+
+      await waitFor(() => {
+        expect(api.availablePorts).toHaveBeenCalled();
+      });
+      expect(screen.queryByText(/duplicate additional host port/i)).not.toBeInTheDocument();
+    });
+
+    it('flags the same additional host port twice on one protocol', async () => {
+      const server: Server = {
+        ...mockServers[1],
+        extra_ports: [
+          { id: 'a', description: 'A', host_port: 3333, container_port: 3333, protocol: 'udp' },
+          { id: 'b', description: 'B', host_port: 3333, container_port: 3334, protocol: 'udp' },
+        ],
+      };
+      render(<ServerSettings server={server} onSaved={vi.fn()} />);
+
+      await waitFor(() => {
+        expect(screen.getAllByText(/duplicate additional host port \(3333\/udp\)/i)).toHaveLength(2);
+      });
     });
 
     it('displays conflict alert on extra port card when conflicting with another server', async () => {
@@ -179,7 +231,7 @@ describe('Port Conflict Alerting across Frontend Components', () => {
 
       const extraHostPortInputs = screen.getAllByLabelText(/host port/i);
       const extraHostPort = extraHostPortInputs[extraHostPortInputs.length - 1];
-      fireEvent.change(extraHostPort, { target: { value: '19132' } });
+      fireEvent.change(extraHostPort, { target: { value: '25565' } });
 
       await waitFor(() => {
         expect(screen.getByText(/already in use by server "Paper Survival"/i)).toBeInTheDocument();

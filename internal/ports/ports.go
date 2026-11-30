@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/mcm-panel/mcm/internal/docker"
 )
 
 // ErrPortPoolFull indicates every port in the configured range is in use.
@@ -175,7 +177,7 @@ func (p *Pool) UsedDetails(ctx context.Context) ([]UsedPortDetail, error) {
 	if p.db == nil {
 		return nil, nil
 	}
-	rows, err := p.db.QueryContext(ctx, `SELECT id, name, host_port, COALESCE(extra_ports, '[]') FROM servers`)
+	rows, err := p.db.QueryContext(ctx, `SELECT id, name, server_type, host_port, COALESCE(extra_ports, '[]') FROM servers`)
 	if err != nil {
 		return nil, fmt.Errorf("query used ports details: %w", err)
 	}
@@ -183,9 +185,9 @@ func (p *Pool) UsedDetails(ctx context.Context) ([]UsedPortDetail, error) {
 
 	var details []UsedPortDetail
 	for rows.Next() {
-		var id, name, extraRaw string
+		var id, name, serverType, extraRaw string
 		var primaryPort int
-		if err := rows.Scan(&id, &name, &primaryPort, &extraRaw); err != nil {
+		if err := rows.Scan(&id, &name, &serverType, &primaryPort, &extraRaw); err != nil {
 			return nil, err
 		}
 		if primaryPort > 0 {
@@ -194,17 +196,14 @@ func (p *Pool) UsedDetails(ctx context.Context) ([]UsedPortDetail, error) {
 				ServerID:   id,
 				ServerName: name,
 				Type:       "host_port",
-				Protocol:   "tcp",
+				Protocol:   docker.PrimaryProtocol(serverType),
 			})
 		}
 		var extras []extraPortDetailEntry
 		if err := json.Unmarshal([]byte(extraRaw), &extras); err == nil {
 			for _, ep := range extras {
 				if ep.HostPort > 0 {
-					proto := ep.Protocol
-					if proto == "" {
-						proto = "tcp"
-					}
+					proto := docker.NormalizeProtocol(ep.Protocol)
 					details = append(details, UsedPortDetail{
 						Port:        ep.HostPort,
 						ServerID:    id,

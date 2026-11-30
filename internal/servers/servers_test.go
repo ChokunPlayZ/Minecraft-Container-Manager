@@ -134,6 +134,72 @@ func TestCreateWithHostPortAndConflict(t *testing.T) {
 	}
 }
 
+func TestHostPortsArePerProtocol(t *testing.T) {
+	dir := t.TempDir()
+	dbHandle, err := db.Open(filepath.Join(dir, "mcm.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { dbHandle.Close() })
+	jr := fixtureJarResolver(t, jars.NewResolver())
+	s := NewStore(dbHandle, nil, jr, 25565, 25570, dir, "")
+	t.Cleanup(func() { s.WaitProvisioning(context.Background()) })
+	s.ports = ports.NewPool(dbHandle.DB, 25565, 25570)
+	ctx := context.Background()
+
+	// The same host port may be published once over TCP and once over UDP,
+	// including alongside the (TCP) primary game port.
+	srv, err := s.Create(ctx, CreateInput{
+		Name: "voice", ServerType: jars.TypePaper, Version: "1.21.1", RAMMB: 1024, HostPort: 25600,
+		ExtraPorts: []ExtraPort{
+			{ID: "tcp", HostPort: 3333, ContainerPort: 3333, Protocol: "tcp"},
+			{ID: "udp", HostPort: 3333, ContainerPort: 3333, Protocol: "udp"},
+			{ID: "game-udp", HostPort: 25600, ContainerPort: 25600, Protocol: "udp"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create with 3333/tcp and 3333/udp: %v", err)
+	}
+	var reservations int
+	if err := dbHandle.DB.QueryRow(`SELECT COUNT(*) FROM server_port_reservations WHERE server_id=?`, srv.ID).Scan(&reservations); err != nil {
+		t.Fatalf("count reservations: %v", err)
+	}
+	if reservations != 4 {
+		t.Fatalf("expected 4 port reservations, got %d", reservations)
+	}
+
+	// Reusing one port/protocol pair within a server is still a duplicate.
+	dup := []ExtraPort{
+		{ID: "a", HostPort: 3334, ContainerPort: 3334, Protocol: "udp"},
+		{ID: "b", HostPort: 3334, ContainerPort: 3335, Protocol: "udp"},
+	}
+	if _, err := s.Update(ctx, srv.ID, UpdateInput{ExtraPorts: &dup}); !errors.Is(err, ErrPortInUse) {
+		t.Fatalf("expected duplicate udp port to fail with ErrPortInUse, got %v", err)
+	}
+
+	// Another server may not take a pair that is already reserved...
+	_, err = s.Create(ctx, CreateInput{
+		Name: "clash", ServerType: jars.TypePaper, Version: "1.21.1", RAMMB: 1024, HostPort: 25601,
+		ExtraPorts: []ExtraPort{{ID: "x", HostPort: 3333, ContainerPort: 3333, Protocol: "udp"}},
+	})
+	if !errors.Is(err, ErrPortInUse) {
+		t.Fatalf("expected 3333/udp clash with another server, got %v", err)
+	}
+
+	// ...and a GeyserMC primary port (UDP) may share its number with a TCP port.
+	if _, err := s.Create(ctx, CreateInput{
+		Name: "web", ServerType: jars.TypePaper, Version: "1.21.1", RAMMB: 1024, HostPort: 25602,
+		ExtraPorts: []ExtraPort{{ID: "w", HostPort: 19132, ContainerPort: 8080, Protocol: "tcp"}},
+	}); err != nil {
+		t.Fatalf("create 19132/tcp: %v", err)
+	}
+	if _, err := s.Create(ctx, CreateInput{
+		Name: "bedrock", ServerType: jars.TypeGeyser, Version: "2.11.3", RAMMB: 1024, HostPort: 19132,
+	}); err != nil {
+		t.Fatalf("create geyser on 19132/udp next to 19132/tcp: %v", err)
+	}
+}
+
 func TestServerExport(t *testing.T) {
 	dir := t.TempDir()
 	dbHandle, err := db.Open(filepath.Join(dir, "mcm.db"))

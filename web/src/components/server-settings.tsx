@@ -21,6 +21,16 @@ function genId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+// The protocol the primary game port is published on (mirrors the backend).
+function primaryProtocol(serverType: string | undefined): 'tcp' | 'udp' {
+  return serverType === 'geysermc' ? 'udp' : 'tcp';
+}
+
+// TCP and UDP are separate host port spaces, so conflicts are per port/protocol.
+function portKey(port: number, protocol: string | undefined): string {
+  return `${port}/${protocol === 'udp' ? 'udp' : 'tcp'}`;
+}
+
 export function ServerSettings({
   server,
   onSaved,
@@ -53,8 +63,9 @@ export function ServerSettings({
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  // Keyed by portKey(): TCP and UDP are separate host port spaces.
   const [usedPortDetails, setUsedPortDetails] = useState<
-    Record<number, { serverName: string; description: string }>
+    Record<string, { serverName: string; description: string }>
   >({});
 
   useEffect(() => {
@@ -76,20 +87,21 @@ export function ServerSettings({
     Promise.all([api.listServers(), api.availablePorts(server.id)])
       .then(([allServers, portsRes]) => {
         if (cancelled) return;
-        const detailsMap: Record<number, { serverName: string; description: string }> = {};
+        const detailsMap: Record<string, { serverName: string; description: string }> = {};
 
         for (const s of allServers) {
           if (s.id === server.id) continue;
           if (s.host_port && s.host_port > 0) {
-            detailsMap[s.host_port] = {
+            detailsMap[portKey(s.host_port, primaryProtocol(s.server_type))] = {
               serverName: s.name,
               description: 'Primary game port',
             };
           }
           if (Array.isArray(s.extra_ports)) {
             for (const ep of s.extra_ports) {
-              if (ep.host_port && ep.host_port > 0 && !detailsMap[ep.host_port]) {
-                detailsMap[ep.host_port] = {
+              const key = portKey(ep.host_port, ep.protocol);
+              if (ep.host_port && ep.host_port > 0 && !detailsMap[key]) {
+                detailsMap[key] = {
                   serverName: s.name,
                   description: ep.description ? `Additional port (${ep.description})` : 'Additional port',
                 };
@@ -101,8 +113,9 @@ export function ServerSettings({
         if (portsRes?.used) {
           for (const u of portsRes.used) {
             if (u.server_id === server.id) continue;
-            if (u.port > 0 && !detailsMap[u.port]) {
-              detailsMap[u.port] = {
+            const key = portKey(u.port, u.protocol);
+            if (u.port > 0 && !detailsMap[key]) {
+              detailsMap[key] = {
                 serverName: u.server_name,
                 description: u.description || (u.type === 'extra_port' ? 'Additional port' : 'Primary game port'),
               };
@@ -118,24 +131,28 @@ export function ServerSettings({
     };
   }, [server.id]);
 
+  const hostProtocol = primaryProtocol(server.server_type);
+
   function getExtraPortConflict(p: ExtraPort): string | null {
     if (!p.host_port || p.host_port <= 0) return null;
-    if (hostPort > 0 && p.host_port === hostPort) {
-      return `Conflicts with this server's primary game port (${hostPort})`;
+    const key = portKey(p.host_port, p.protocol);
+    if (hostPort > 0 && key === portKey(hostPort, hostProtocol)) {
+      return `Conflicts with this server's primary game port (${hostPort}/${hostProtocol})`;
     }
-    const dup = extraPorts.filter((x) => x.id !== p.id && x.host_port === p.host_port);
+    const dup = extraPorts.filter((x) => x.id !== p.id && portKey(x.host_port, x.protocol) === key);
     if (dup.length > 0) {
-      return `Duplicate additional host port (${p.host_port})`;
+      return `Duplicate additional host port (${key})`;
     }
-    const detail = usedPortDetails[p.host_port];
+    const detail = usedPortDetails[key];
     if (detail) {
-      return `Port ${p.host_port} is already in use by server "${detail.serverName}" (${detail.description})`;
+      return `Port ${key} is already in use by server "${detail.serverName}" (${detail.description})`;
     }
     return null;
   }
 
-  const hostPortConflict = hostPort > 0 ? usedPortDetails[hostPort] : null;
-  const hostPortInternalConflict = hostPort > 0 && extraPorts.some((p) => p.host_port === hostPort);
+  const hostPortConflict = hostPort > 0 ? usedPortDetails[portKey(hostPort, hostProtocol)] : null;
+  const hostPortInternalConflict =
+    hostPort > 0 && extraPorts.some((p) => portKey(p.host_port, p.protocol) === portKey(hostPort, hostProtocol));
 
   function newPort(): ExtraPort {
     return {

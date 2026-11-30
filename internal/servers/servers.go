@@ -566,7 +566,7 @@ func (s *Store) Create(ctx context.Context, in CreateInput) (Server, error) {
 		if in.HostPort < 1 || in.HostPort > 65535 {
 			return Server{}, fmt.Errorf("host_port must be between 1 and 65535")
 		}
-		if err := s.ensurePortFree(ctx, "", in.HostPort); err != nil {
+		if err := s.ensurePortFree(ctx, "", in.HostPort, docker.PrimaryProtocol(string(in.ServerType))); err != nil {
 			return Server{}, err
 		}
 		port = in.HostPort
@@ -578,26 +578,7 @@ func (s *Store) Create(ctx context.Context, in CreateInput) (Server, error) {
 		}
 	}
 
-	seenPorts := make(map[int]bool)
-	if port > 0 {
-		seenPorts[port] = true
-	}
-	for _, ep := range in.ExtraPorts {
-		if ep.HostPort > 0 {
-			if ep.HostPort < 1 || ep.HostPort > 65535 {
-				return Server{}, fmt.Errorf("extra host port %d must be between 1 and 65535", ep.HostPort)
-			}
-			if seenPorts[ep.HostPort] {
-				return Server{}, fmt.Errorf("%w: duplicate host port %d specified in additional ports", ErrPortInUse, ep.HostPort)
-			}
-			seenPorts[ep.HostPort] = true
-			if err := s.ensurePortFree(ctx, "", ep.HostPort); err != nil {
-				return Server{}, err
-			}
-		}
-	}
-
-	if err := s.validateProposedPorts(ctx, "", port, in.ExtraPorts); err != nil {
+	if err := s.validateProposedPorts(ctx, "", string(in.ServerType), port, in.ExtraPorts); err != nil {
 		return Server{}, err
 	}
 	javaVer := in.JavaVersion
@@ -720,7 +701,7 @@ func (s *Store) updateLocked(ctx context.Context, id string, in UpdateInput) (Se
 			return Server{}, fmt.Errorf("host_port must be between 0 and 65535")
 		}
 		if port > 0 {
-			if err := s.ensurePortFree(ctx, id, port); err != nil {
+			if err := s.ensurePortFree(ctx, id, port, docker.PrimaryProtocol(srv.ServerType)); err != nil {
 				return Server{}, err
 			}
 		}
@@ -740,31 +721,13 @@ func (s *Store) updateLocked(ctx context.Context, id string, in UpdateInput) (Se
 		srv.MemoryLimitMB = *in.MemoryLimitMB
 	}
 	if in.ExtraPorts != nil {
-		seenPorts := make(map[int]bool)
-		if srv.HostPort > 0 {
-			seenPorts[srv.HostPort] = true
-		}
-		for _, ep := range *in.ExtraPorts {
-			if ep.HostPort > 0 {
-				if ep.HostPort < 1 || ep.HostPort > 65535 {
-					return Server{}, fmt.Errorf("extra host port %d must be between 1 and 65535", ep.HostPort)
-				}
-				if seenPorts[ep.HostPort] {
-					return Server{}, fmt.Errorf("%w: duplicate host port %d specified in additional ports", ErrPortInUse, ep.HostPort)
-				}
-				seenPorts[ep.HostPort] = true
-				if err := s.ensurePortFree(ctx, id, ep.HostPort); err != nil {
-					return Server{}, err
-				}
-			}
-		}
 		srv.ExtraPorts = *in.ExtraPorts
 	}
 	if in.JavaVersion != nil && *in.JavaVersion > 0 {
 		srv.JavaVersion = *in.JavaVersion
 	}
 
-	if err := s.validateProposedPorts(ctx, id, srv.HostPort, srv.ExtraPorts); err != nil {
+	if err := s.validateProposedPorts(ctx, id, srv.ServerType, srv.HostPort, srv.ExtraPorts); err != nil {
 		return Server{}, err
 	}
 	// All proposed fields and port assignments have now been validated.
@@ -807,19 +770,32 @@ func (s *Store) updateLocked(ctx context.Context, id string, in UpdateInput) (Se
 
 // ensurePortFree verifies that port is not already assigned to another server
 // or occupied by another running Docker container.
-func (s *Store) ensurePortFree(ctx context.Context, id string, port int) error {
+func (s *Store) ensurePortFree(ctx context.Context, id string, port int, proto string) error {
 	if port <= 0 {
 		return nil
 	}
+	// TCP and UDP are separate host port spaces, so the same number may be
+	// published once per protocol. An empty proto matches either protocol.
+	sameProto := func(other string) bool { return proto == "" || proto == other }
 
 	// 1. Check primary host_port of other servers
-	var otherID, otherName string
-	err := s.db.QueryRowContext(ctx,
-		`SELECT id, name FROM servers WHERE host_port = ? AND id != ?`, port, id).Scan(&otherID, &otherName)
-	if err == nil {
-		return fmt.Errorf("%w: port %d is already in use by server %q", ErrPortInUse, port, otherName)
+	primaryRows, err := s.db.QueryContext(ctx,
+		`SELECT name, server_type FROM servers WHERE host_port = ? AND id != ?`, port, id)
+	if err != nil {
+		return fmt.Errorf("check host_port: %w", err)
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
+	for primaryRows.Next() {
+		var otherName, otherType string
+		if err := primaryRows.Scan(&otherName, &otherType); err != nil {
+			primaryRows.Close()
+			return fmt.Errorf("check host_port: %w", err)
+		}
+		if sameProto(docker.PrimaryProtocol(otherType)) {
+			primaryRows.Close()
+			return fmt.Errorf("%w: port %d is already in use by server %q", ErrPortInUse, port, otherName)
+		}
+	}
+	if err := primaryRows.Close(); err != nil {
 		return fmt.Errorf("check host_port: %w", err)
 	}
 
@@ -833,7 +809,7 @@ func (s *Store) ensurePortFree(ctx context.Context, id string, port int) error {
 				var extras []ExtraPort
 				if json.Unmarshal([]byte(rawExtras), &extras) == nil {
 					for _, ep := range extras {
-						if ep.HostPort == port {
+						if ep.HostPort == port && sameProto(docker.NormalizeProtocol(ep.Protocol)) {
 							desc := ep.Description
 							if desc == "" {
 								desc = "additional port"
@@ -851,7 +827,7 @@ func (s *Store) ensurePortFree(ctx context.Context, id string, port int) error {
 		if usages, errUsages := s.docker.RunningContainerPorts(ctx); errUsages == nil {
 			myContainerName := docker.Name(id)
 			for _, u := range usages {
-				if u.HostPort == port {
+				if u.HostPort == port && sameProto(docker.NormalizeProtocol(u.Protocol)) {
 					if id != "" && (u.ContainerName == myContainerName || strings.Contains(u.ContainerName, id)) {
 						continue
 					}
@@ -871,9 +847,9 @@ func (s *Store) ensurePortFree(ctx context.Context, id string, port int) error {
 	return nil
 }
 
-// CheckPortFree checks if a port is available for a server.
+// CheckPortFree checks if a port is available for a server on any protocol.
 func (s *Store) CheckPortFree(ctx context.Context, id string, port int) error {
-	return s.ensurePortFree(ctx, id, port)
+	return s.ensurePortFree(ctx, id, port, "")
 }
 
 // Delete removes a server record and its container if one exists.
@@ -993,14 +969,14 @@ func (s *Store) startLocked(ctx context.Context, id string) (Server, error) {
 	}
 	// Pre-check whether ports are already occupied by another container or server
 	if srv.HostPort > 0 {
-		if err := s.ensurePortFree(opCtx, id, srv.HostPort); err != nil {
+		if err := s.ensurePortFree(opCtx, id, srv.HostPort, docker.PrimaryProtocol(srv.ServerType)); err != nil {
 			_ = s.setState(opCtx, id, StateError)
 			return Server{}, err
 		}
 	}
 	for _, ep := range srv.ExtraPorts {
 		if ep.HostPort > 0 {
-			if err := s.ensurePortFree(opCtx, id, ep.HostPort); err != nil {
+			if err := s.ensurePortFree(opCtx, id, ep.HostPort, docker.NormalizeProtocol(ep.Protocol)); err != nil {
 				_ = s.setState(opCtx, id, StateError)
 				return Server{}, err
 			}
@@ -1921,7 +1897,7 @@ func (s *Store) Copy(ctx context.Context, id string, in CopyInput) (Server, erro
 		if in.HostPort < 1 || in.HostPort > 65535 {
 			return Server{}, fmt.Errorf("host_port must be between 1 and 65535")
 		}
-		if err := s.ensurePortFree(ctx, "", in.HostPort); err != nil {
+		if err := s.ensurePortFree(ctx, "", in.HostPort, docker.PrimaryProtocol(src.ServerType)); err != nil {
 			return Server{}, err
 		}
 		port = in.HostPort
@@ -2242,10 +2218,27 @@ func (s *Store) WaitProvisioning(ctx context.Context) error {
 	}
 }
 
-func (s *Store) validateProposedPorts(ctx context.Context, id string, primary int, extra []ExtraPort) error {
-	seen := map[int]bool{}
+func (s *Store) validateProposedPorts(ctx context.Context, id, serverType string, primary int, extra []ExtraPort) error {
+	// A host port may be published once per protocol (e.g. 3333/tcp and 3333/udp).
+	type hostPort struct {
+		port  int
+		proto string
+	}
+	seen := map[hostPort]bool{}
 	if primary > 0 {
-		seen[primary] = true
+		seen[hostPort{primary, docker.PrimaryProtocol(serverType)}] = true
+	}
+	// Report duplicates within the request before field validation, as callers
+	// did before this check was centralised here.
+	for _, port := range extra {
+		if port.HostPort <= 0 {
+			continue
+		}
+		key := hostPort{port.HostPort, docker.NormalizeProtocol(port.Protocol)}
+		if seen[key] {
+			return fmt.Errorf("%w: duplicate host port %d/%s", ErrPortInUse, port.HostPort, key.proto)
+		}
+		seen[key] = true
 	}
 	for _, port := range extra {
 		if port.HostPort < 0 || port.HostPort > 65535 || port.ContainerPort < 1 || port.ContainerPort > 65535 {
@@ -2255,11 +2248,7 @@ func (s *Store) validateProposedPorts(ctx context.Context, id string, primary in
 			return fmt.Errorf("additional port protocol must be tcp or udp")
 		}
 		if port.HostPort > 0 {
-			if seen[port.HostPort] {
-				return fmt.Errorf("%w: duplicate host port %d", ErrPortInUse, port.HostPort)
-			}
-			seen[port.HostPort] = true
-			if err := s.ensurePortFree(ctx, id, port.HostPort); err != nil {
+			if err := s.ensurePortFree(ctx, id, port.HostPort, docker.NormalizeProtocol(port.Protocol)); err != nil {
 				return err
 			}
 		}

@@ -1195,6 +1195,19 @@ func portBindings(opts CreateOpts) nat.PortMap {
 	return bindings
 }
 
+// PrimaryProtocol returns the transport protocol the primary game port of a
+// server type is published on ("tcp" or "udp").
+func PrimaryProtocol(serverType string) string {
+	_, proto := primaryContainerPort(serverType)
+	return proto
+}
+
+// NormalizeProtocol maps an extra port protocol to "tcp" or "udp"; anything
+// other than "udp" (including empty values from older saves) is TCP.
+func NormalizeProtocol(proto string) string {
+	return normalizeProto(proto)
+}
+
 func normalizeProto(proto string) string {
 	if proto != "udp" {
 		return "tcp"

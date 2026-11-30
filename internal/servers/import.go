@@ -197,7 +197,7 @@ func (s *Store) Import(ctx context.Context, reader io.ReaderAt, size int64, in I
 				return Server{}, err
 			}
 		}
-		if err := s.validateProposedPorts(ctx, "", port, nil); err != nil {
+		if err := s.validateProposedPorts(ctx, "", string(settings.ServerType), port, nil); err != nil {
 			return Server{}, err
 		}
 		now := time.Now().UTC().Format(time.RFC3339)

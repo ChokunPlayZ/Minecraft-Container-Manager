@@ -380,7 +380,7 @@ remains stopped until an administrator starts it.
 ### Port Exposure & Multi-Server Networking
 
 - **Direct Connections**: Each server container can publish its game port directly to the host network within `MCM_PORT_RANGE` (default `25565-25665`).
-- **Extra Ports**: Additional ports (TCP/UDP) can be allocated per server from the Server Settings tab (e.g., Bedrock/Geyser UDP ports, Voice Chat UDP, or Dynmap/BlueMap WebUI ports).
+- **Extra Ports**: Additional ports (TCP/UDP) can be allocated per server from the Server Settings tab (e.g., Bedrock/Geyser UDP ports, Voice Chat UDP, or Dynmap/BlueMap WebUI ports). TCP and UDP are separate host port spaces, so the same host port can be published once per protocol (for example `3333/tcp` and `3333/udp`).
 - **Internal Proxy Networking**: When running behind a reverse proxy (e.g. Velocity or BungeeCord), backend servers can disable host port binding. Sibling containers on the `mcm-network` bridge communicate directly using the `mcm-<server-id>` hostname, eliminating unnecessary port exposure on the host firewall.
 
 ---
