@@ -499,7 +499,7 @@ func (f *performanceStreamRuntime) SendConsole(context.Context, string, string) 
 func TestPerformanceCommandContainerOutputFallback(t *testing.T) {
 	s, srv := newPerformanceStore(t, "paper", "1.21.1", StateRunning)
 	s.docker = &performanceStreamRuntime{fakeRuntime: &fakeRuntime{}, response: sparkMetricsFixture}
-	out, err := s.performanceCommand(context.Background(), srv, "spark tps", time.Second, func(out string) bool {
+	out, err := s.consoleCommandResponse(context.Background(), srv, "spark tps", time.Second, func(out string) bool {
 		tps, tick := parseSparkMetrics(out)
 		return tps != nil && tick != nil
 	})

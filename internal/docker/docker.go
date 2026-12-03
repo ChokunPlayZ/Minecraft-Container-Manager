@@ -1038,9 +1038,14 @@ func (m *Manager) execPipeConsole(ctx context.Context, containerID, command stri
 	if err != nil {
 		return fmt.Errorf("attach pipe console exec: %w", err)
 	}
+	stopCancel := context.AfterFunc(ctx, hij.Close)
+	defer stopCancel()
 	var stderr bytes.Buffer
 	_, _ = stdcopy.StdCopy(io.Discard, &stderr, hij.Reader)
 	hij.Close()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	insp, err := m.client.ContainerExecInspect(ctx, execID.ID)
 	if err != nil {
 		return fmt.Errorf("inspect pipe console exec: %w", err)
@@ -1078,9 +1083,14 @@ func (m *Manager) execConsole(ctx context.Context, containerID, helper, command 
 	if err != nil {
 		return fmt.Errorf("attach console exec: %w", err)
 	}
+	stopCancel := context.AfterFunc(ctx, hij.Close)
+	defer stopCancel()
 	var stderr bytes.Buffer
 	_, _ = stdcopy.StdCopy(io.Discard, &stderr, hij.Reader)
 	hij.Close()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	insp, err := m.client.ContainerExecInspect(ctx, execID.ID)
 	if err != nil {
 		return fmt.Errorf("inspect console exec: %w", err)

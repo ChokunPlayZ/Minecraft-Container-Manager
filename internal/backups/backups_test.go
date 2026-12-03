@@ -142,7 +142,7 @@ func TestArchiveAndExtractRoundTrip(t *testing.T) {
 		t.Fatalf("write server.properties: %v", err)
 	}
 
-	archivePath, err := s.archiveWorld(ctx, serverID)
+	archivePath, err := s.archiveWorld(ctx, serverID, false)
 	if err != nil {
 		t.Fatalf("archive: %v", err)
 	}
@@ -298,7 +298,7 @@ func seedBackupServer(t *testing.T, s *Store, id string) {
 func validBackupBytes(t *testing.T, s *Store, id string) []byte {
 	t.Helper()
 	seedBackupServer(t, s, id)
-	file, err := s.archiveWorld(context.Background(), id)
+	file, err := s.archiveWorld(context.Background(), id, false)
 	if err != nil {
 		t.Fatal(err)
 	}

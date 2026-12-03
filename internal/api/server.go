@@ -89,7 +89,7 @@ func New(opts Options) http.Handler {
 		opts.Notifications = notifications.New(opts.DB.DB, opts.Logger)
 	}
 	if opts.Servers != nil && opts.Backups != nil {
-		opts.Backups.SetDataCoordinator(opts.Servers.WithStoppedData)
+		opts.Backups.SetDataCoordinator(opts.Servers.WithSnapshotData)
 	}
 	px := proxy.NewService()
 	if opts.Servers != nil {

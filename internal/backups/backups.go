@@ -9,7 +9,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"github.com/mcm-panel/mcm/internal/storage"
 	"io"
 	"io/fs"
 	"os"
@@ -20,6 +19,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/mcm-panel/mcm/internal/notifications"
+	"github.com/mcm-panel/mcm/internal/storage"
 )
 
 // Status values for backup records.
@@ -115,11 +115,16 @@ type Store struct {
 	notifier       notifications.Notifier
 	operationLocks sync.Map
 	slots          chan struct{}
-	coordinate     func(context.Context, string, bool, func(context.Context) error) error
+	coordinate     func(context.Context, string, bool, func(context.Context, bool) error) error
+	shutdown       context.Context
 }
 
 // SetNotifier must be called before backup operations start.
 func (s *Store) SetNotifier(n notifications.Notifier) { s.notifier = n }
+
+// SetShutdownContext lets a draining panel interrupt backups so live servers
+// can resume saving before the process exits. Set it before starting jobs.
+func (s *Store) SetShutdownContext(ctx context.Context) { s.shutdown = ctx }
 
 // S3Config configures the remote object store.
 type S3Config struct {
@@ -347,20 +352,22 @@ func (s *Store) SubscribeProgress(serverID string) (chan BackupProgress, func())
 
 // Backup archives a server's world directory and saves it to local disk or S3,
 // then records the result in the database.
-func (s *Store) Backup(ctx context.Context, serverID, name string, target ...string) (result *Backup, err error) {
+func (s *Store) Backup(ctx context.Context, serverID, name string, target ...string) (*Backup, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
+	if s.shutdown != nil {
+		stop := context.AfterFunc(s.shutdown, cancel)
+		defer stop()
+	}
 	release, err := s.lockOperation(ctx, serverID)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-	err = s.withData(ctx, serverID, false, func(ctx context.Context) error {
-		var e error
-		result, e = s.backupLocked(ctx, serverID, name, target...)
-		return e
-	})
-	return result, err
+	if err := s.checkServer(ctx, serverID); err != nil {
+		return nil, err
+	}
+	return s.backupLocked(ctx, serverID, name, target...)
 }
 func (s *Store) backupLocked(ctx context.Context, serverID, name string, storageTarget ...string) (*Backup, error) {
 	target := ""
@@ -420,26 +427,14 @@ func (s *Store) backupLocked(ctx context.Context, serverID, name string, storage
 	}
 
 	backup := &Backup{ID: id, ServerID: serverID, Name: name, Location: location, Status: StatusPending, CreatedAt: now}
-
-	// Archive the current world into a temporary file.
-	archivePath, err := s.archiveWorld(ctx, serverID, id)
-	if err != nil {
-		s.SetStatus(ctx, id, StatusFailed)
-		s.SetProgress(serverID, BackupProgress{
-			ID:        id,
-			Operation: "backup",
-			Stage:     "failed",
-			Percent:   100,
-			Message:   "Archive failed: " + err.Error(),
-			Error:     err.Error(),
-		})
-		return backup, err
-	}
-	defer os.Remove(archivePath)
-
-	stat, err := os.Stat(archivePath)
-	if err != nil {
-		s.SetStatus(ctx, id, StatusFailed)
+	fail := func(err error) (*Backup, error) {
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		statusErr := s.SetStatus(writeCtx, id, StatusFailed)
+		cancel()
+		if statusErr != nil {
+			err = errors.Join(err, fmt.Errorf("record backup failure: %w", statusErr))
+		}
+		backup.Status = StatusFailed
 		s.SetProgress(serverID, BackupProgress{
 			ID:        id,
 			Operation: "backup",
@@ -449,6 +444,30 @@ func (s *Store) backupLocked(ctx context.Context, serverID, name string, storage
 			Error:     err.Error(),
 		})
 		return backup, err
+	}
+
+	// Release the server data and resume world saves before publishing the staged archive.
+	var archivePath string
+	err := s.withData(ctx, serverID, false, func(ctx context.Context, live bool) error {
+		var archiveErr error
+		archivePath, archiveErr = s.archiveWorld(ctx, serverID, live)
+		if archiveErr != nil {
+			return fmt.Errorf("write backup archive: %w", archiveErr)
+		}
+		return nil
+	})
+	if archivePath != "" {
+		defer os.Remove(archivePath)
+	}
+	if err != nil {
+		return fail(err)
+	}
+	if err := ctx.Err(); err != nil {
+		return fail(err)
+	}
+	stat, err := os.Stat(archivePath)
+	if err != nil {
+		return fail(fmt.Errorf("stat backup archive: %w", err))
 	}
 
 	archiveSize := stat.Size()
@@ -464,26 +483,12 @@ func (s *Store) backupLocked(ctx context.Context, serverID, name string, storage
 
 	if target == "local" {
 		if err := s.saveLocalArchive(serverID, id, archivePath); err != nil {
-			s.SetStatus(ctx, id, StatusFailed)
-			s.SetProgress(serverID, BackupProgress{
-				ID: id, Operation: "backup", Stage: "failed", Percent: 100,
-				Message: "Failed saving local backup: " + err.Error(), Error: err.Error(),
-			})
-			return backup, err
+			return fail(fmt.Errorf("save local backup: %w", err))
 		}
 	} else {
 		f, err := os.Open(archivePath)
 		if err != nil {
-			s.SetStatus(ctx, id, StatusFailed)
-			s.SetProgress(serverID, BackupProgress{
-				ID:        id,
-				Operation: "backup",
-				Stage:     "failed",
-				Percent:   100,
-				Message:   "Failed reading archive: " + err.Error(),
-				Error:     err.Error(),
-			})
-			return backup, err
+			return fail(fmt.Errorf("open backup archive: %w", err))
 		}
 		defer f.Close()
 
@@ -513,32 +518,17 @@ func (s *Store) backupLocked(ctx context.Context, serverID, name string, storage
 		}
 
 		if err := s.client.putObject(ctx, location, f, onRead); err != nil {
-			s.SetStatus(ctx, id, StatusFailed)
-			s.SetProgress(serverID, BackupProgress{
-				ID:        id,
-				Operation: "backup",
-				Stage:     "failed",
-				Percent:   100,
-				Message:   "Cloud upload failed: " + err.Error(),
-				Error:     err.Error(),
-			})
-			return backup, err
+			return fail(fmt.Errorf("upload backup archive: %w", err))
 		}
 	}
 
-	if _, err := s.db.ExecContext(ctx,
-		`UPDATE backups SET size_bytes=?, status=? WHERE id=?`, stat.Size(), StatusCompleted, id); err != nil {
-		s.SetProgress(serverID, BackupProgress{
-			ID:        id,
-			Operation: "backup",
-			Stage:     "failed",
-			Percent:   100,
-			Message:   "Database update failed: " + err.Error(),
-			Error:     err.Error(),
-		})
-		return backup, err
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	_, err = s.db.ExecContext(writeCtx, `UPDATE backups SET size_bytes=?, status=? WHERE id=?`, archiveSize, StatusCompleted, id)
+	cancel()
+	if err != nil {
+		return fail(fmt.Errorf("record completed backup: %w", err))
 	}
-	backup.SizeBytes = stat.Size()
+	backup.SizeBytes = archiveSize
 	backup.Status = StatusCompleted
 
 	cleanupMessage := "Backup created successfully"
@@ -552,8 +542,8 @@ func (s *Store) backupLocked(ctx context.Context, serverID, name string, storage
 		Stage:      "completed",
 		Percent:    100,
 		Message:    cleanupMessage,
-		BytesDone:  stat.Size(),
-		BytesTotal: stat.Size(),
+		BytesDone:  archiveSize,
+		BytesTotal: archiveSize,
 	})
 
 	return backup, nil
@@ -706,7 +696,9 @@ func (s *Store) Restore(ctx context.Context, backupID string) error {
 		return err
 	}
 	defer release()
-	return s.withData(ctx, b.ServerID, true, func(ctx context.Context) error { return s.restoreLocked(ctx, backupID) })
+	return s.withData(ctx, b.ServerID, true, func(ctx context.Context, _ bool) error {
+		return s.restoreLocked(ctx, backupID)
+	})
 }
 func (s *Store) restoreLocked(ctx context.Context, backupID string) error {
 	b, err := s.Get(ctx, backupID)
@@ -949,7 +941,7 @@ func (s *Store) enforceRetention(ctx context.Context, serverID string) error {
 
 // archiveWorld tar.gz's the contents of a server data directory (excluding a
 // lock file) into a temporary file and returns its path.
-func (s *Store) archiveWorld(ctx context.Context, serverID string, backupIDs ...string) (archivePath string, err error) {
+func (s *Store) archiveWorld(ctx context.Context, serverID string, live bool) (archivePath string, err error) {
 	root, err := storage.OpenServer(s.dataDir, serverID)
 	if err != nil {
 		return "", err
@@ -1033,11 +1025,29 @@ func (s *Store) archiveWorld(ctx context.Context, serverID string, backupIDs ...
 			return err
 		}
 		defer file.Close()
-		n, err := storage.Copy(ctx, budget.Writer(tw), file, info.Size())
-		if err == nil && n != info.Size() {
-			err = fmt.Errorf("file changed during backup")
+		var reader io.Reader = file
+		liveLog := live && name == "logs/latest.log"
+		if liveLog {
+			// The server can append to its console log even while world saves are paused.
+			reader = io.LimitReader(file, info.Size())
 		}
-		return err
+		n, err := storage.Copy(ctx, budget.Writer(tw), reader, info.Size())
+		if err != nil || n != info.Size() {
+			if err == nil {
+				err = errors.New("file changed during backup")
+			}
+			return fmt.Errorf("archive %s: %w", name, err)
+		}
+		if live && !liveLog {
+			current, err := file.Stat()
+			if err != nil {
+				return err
+			}
+			if !os.SameFile(info, current) || current.Size() != info.Size() || !current.ModTime().Equal(info.ModTime()) {
+				return fmt.Errorf("archive %s: file changed during backup", name)
+			}
+		}
+		return nil
 	})
 	if closeErr := tw.Close(); err == nil {
 		err = closeErr
@@ -1118,7 +1128,7 @@ func (s *Store) extractWorld(ctx context.Context, serverID, archivePath string, 
 }
 
 // SetDataCoordinator connects snapshots to the server lifecycle before jobs start.
-func (s *Store) SetDataCoordinator(fn func(context.Context, string, bool, func(context.Context) error) error) {
+func (s *Store) SetDataCoordinator(fn func(context.Context, string, bool, func(context.Context, bool) error) error) {
 	s.coordinate = fn
 }
 func (s *Store) checkServer(ctx context.Context, id string) error {
@@ -1128,7 +1138,7 @@ func (s *Store) checkServer(ctx context.Context, id string) error {
 	var found string
 	return s.db.QueryRowContext(ctx, `SELECT id FROM servers WHERE id=?`, id).Scan(&found)
 }
-func (s *Store) withData(ctx context.Context, id string, restore bool, fn func(context.Context) error) error {
+func (s *Store) withData(ctx context.Context, id string, restore bool, fn func(context.Context, bool) error) error {
 	if err := s.checkServer(ctx, id); err != nil {
 		return err
 	}
@@ -1143,7 +1153,7 @@ func (s *Store) withData(ctx context.Context, id string, restore bool, fn func(c
 	if containerID != "" || (state != "stopped" && state != "error") {
 		return fmt.Errorf("stop the server before backup or restore")
 	}
-	return fn(ctx)
+	return fn(ctx, false)
 }
 func (s *Store) lockOperation(ctx context.Context, id string) (func(), error) {
 	if !storage.ValidID(id) {

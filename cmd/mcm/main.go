@@ -87,6 +87,8 @@ func main() {
 	go notificationService.Run(notificationCtx)
 	performanceCtx, stopPerformance := context.WithCancel(context.Background())
 	defer stopPerformance()
+	signalCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
 	go serverStore.RunPerformanceMonitor(performanceCtx, logger)
 	go serverStore.RunUpdateChecker(performanceCtx, logger)
 	dnsService := dns.New(handle.DB)
@@ -100,11 +102,10 @@ func main() {
 		Region:    cfg.S3.Region,
 	}, cfg.DataDir, cfg.BackupDir)
 	backupStore.SetNotifier(notificationService)
-	backupStore.SetDataCoordinator(serverStore.WithStoppedData)
+	backupStore.SetShutdownContext(signalCtx)
 	go backupStore.RunRetention(notificationCtx, logger)
 	scheduleStore := schedules.NewStore(handle.DB)
 	taskScheduler := schedules.NewScheduler(scheduleStore, scheduledTaskExecutor(serverStore, backupStore), logger)
-	taskScheduler.Start()
 
 	handler := api.New(api.Options{
 		Cfg:           cfg,
@@ -123,10 +124,9 @@ func main() {
 		Notifications: notificationService,
 		PanelUpdates:  panelupdate.New(),
 	})
+	taskScheduler.Start()
 
 	server := &http.Server{Addr: cfg.Addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
-	signalCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stopSignals()
 	serving := make(chan error, 1)
 	if !cfg.HTTPOnly {
 		tlsConfig, err := tlsconfig.Load(cfg)

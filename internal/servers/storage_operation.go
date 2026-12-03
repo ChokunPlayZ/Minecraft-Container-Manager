@@ -2,7 +2,9 @@ package servers
 
 import (
 	"context"
+	"errors"
 	"fmt"
+
 	"github.com/docker/docker/errdefs"
 )
 
@@ -16,9 +18,9 @@ func (s *Store) removeContainer(ctx context.Context, id string) error {
 	return nil
 }
 
-// WithStoppedData serializes backups/restores with lifecycle, world edits and
-// modpack installs. Stopping flushes the world before taking a snapshot.
-func (s *Store) WithStoppedData(ctx context.Context, id string, restore bool, operation func(context.Context) error) error {
+// WithSnapshotData gives a backup or restore exclusive access to server files.
+// The operation receives whether it is reading from a live server.
+func (s *Store) WithSnapshotData(ctx context.Context, id string, restore bool, operation func(context.Context, bool) error) error {
 	mu := s.lifecycleLock(id)
 	mu.Lock()
 	defer mu.Unlock()
@@ -28,10 +30,19 @@ func (s *Store) WithStoppedData(ctx context.Context, id string, restore bool, op
 	if err != nil {
 		return err
 	}
-	wasRunning := srv.State == StateRunning || srv.State == StateStarting || srv.State == StateBuilding || srv.State == StateInstalling
 	if task := s.GetTaskProgress(id); task != nil && task.Stage != "completed" && task.Stage != "failed" {
 		return ErrWorldBusy
 	}
+	if !restore && supportsLiveBackup(srv.ServerType) {
+		s.fileEditMu.Lock()
+		defer s.fileEditMu.Unlock()
+		if s.nbtStopped(ctx, srv) {
+			return operation(ctx, false)
+		}
+		return s.withLiveBackup(ctx, srv, operation)
+	}
+
+	wasRunning := srv.State == StateRunning || srv.State == StateStarting || srv.State == StateBuilding || srv.State == StateInstalling
 	if _, err = s.stopLocked(ctx, id); err != nil {
 		return err
 	}
@@ -42,17 +53,19 @@ func (s *Store) WithStoppedData(ctx context.Context, id string, restore bool, op
 	if !s.nbtStopped(ctx, srv) {
 		return ErrWorldBusy
 	}
-	s.fileEditMu.Lock()
-	err = operation(ctx)
-	s.fileEditMu.Unlock()
+	err = func() error {
+		s.fileEditMu.Lock()
+		defer s.fileEditMu.Unlock()
+		return operation(ctx, false)
+	}()
 	// A backup resumes an originally running server. Restore deliberately remains stopped.
 	if !restore && wasRunning {
 		unlock()
 		unlock = func() {}
 		// The exclusive data lock must be released before startLocked takes its read lock.
 		_, startErr := s.startLocked(ctx, id)
-		if err == nil {
-			err = startErr
+		if startErr != nil {
+			err = errors.Join(err, fmt.Errorf("restart after backup: %w", startErr))
 		}
 	}
 	return err

@@ -189,13 +189,13 @@ a container.
 ### Scheduled Backups, Commands & Server Actions
 
 - Open a server's **Schedules** tab to schedule a backup, console command, start, stop, graceful restart, or **Action chain**.
-- An action chain runs its steps in order. Add console commands, backups (with a separate storage target for each backup), start/stop/restart actions, and **Wait** steps of 1–3600 seconds. Use the arrow buttons to reorder steps and the remove button to delete a step. Chains support up to 50 steps. For example: console command `broadcast "Backup Starting"` → console command `save-all` → **Create backup** → **Wait** → console command `broadcast "Backup Complete"`. Use commands supported by your server; vanilla Minecraft announcements use `say`.
-- A chain waits for each action to return, including the complete backup operation. Console steps finish when sent to the server; Minecraft command output is not parsed for success or completion. If a step fails, times out, or panics, the remaining steps are skipped and the last result identifies the failed step. Each command or power action has a 10-minute limit; each backup has a 30-minute limit. Wait steps are interruptible when the panel shuts down. Starting a container does not mean Minecraft has finished loading: add a wait after a backup, start, or restart before sending a console command.
+- An action chain runs its steps in order. Add console commands, backups (with a separate storage target for each backup), start/stop/restart actions, and **Wait** steps of 1–3600 seconds. Use the arrow buttons to reorder steps and the remove button to delete a step. Chains support up to 50 steps. On a compatible Java server, use `say Backup Starting` → **Create backup** → `say Backup Complete` to announce a live backup.
+- A chain waits for each action to return, including the complete backup operation. Console steps finish when the command is sent. If a step fails, times out, or panics, the remaining steps are skipped and the last result identifies the failed step. Each command or power action has a 10-minute limit, and each backup has a 30-minute limit. Wait steps are interruptible when the panel shuts down. Add a wait after any step that starts the container to give Minecraft time to load before sending a console command.
 - Choose midnight, hourly, every 30 minutes, weekly, or monthly presets, or enter a standard five-field cron expression (`minute hour day month weekday`). For example, `0 0 * * *` runs at midnight and `*/15 * * * *` runs every 15 minutes. Names such as `midnight`, `daily`, and `@hourly` are also accepted by the API.
 - Choose **Fixed interval** to repeat every whole number of minutes, independent of the time of day. The API accepts expressions such as `@every 720m` (12 hours) or `@every 95m`.
 - New tasks default to the existing `TZ` environment setting (`UTC` when unset or invalid). Each task saves its timezone and allows an override. Midnight follows the selected zone, including daylight saving changes.
 - Edit, pause/resume, and delete tasks; inspect the next run, last result, and error details. Console commands require a running server. Restart follows the manual restart behavior and also starts a stopped server.
-- Backup tasks let you choose **Panel default**, **Local disk**, or **Remote (S3)** storage and use the server’s retention policy, with the same progress, notifications, and stop/resume behavior as manual backups. Remote backups use the panel’s configured S3-compatible endpoint and bucket. Existing automatic backup settings migrate to schedule entries, preserving enabled or paused state, minute intervals, and the panel’s default storage. New servers start with an enabled 12-hour backup schedule. Manage all automatic backups in **Schedules**; the old server backup settings are replaced by schedule tasks.
+- Backup tasks let you choose **Panel default**, **Local disk**, or **Remote (S3)** storage and use the same live backup behavior, retention, progress, and notifications as manual backups. Remote backups use the panel’s configured S3-compatible endpoint and bucket. Existing automatic backup settings migrate to schedule entries, preserving enabled or paused state, minute intervals, and the panel’s default storage. New servers start with an enabled 12-hour backup schedule. Manage all automatic backups in **Schedules**.
 - Schedules persist in SQLite and run while the panel is online, within the five-second polling cadence. Missed runs are skipped after panel downtime. A task cannot overlap its own previous execution within the panel process, and pausing or deleting a task leaves an already running execution to finish. Failed runs are recorded and wait for the next scheduled occurrence.
 - Select **Run now** (▶) on a task to run it immediately, including paused tasks. The result appears as the task’s last result, and its schedule and next run are unchanged. A task cannot be run manually while it is already running.
 
@@ -371,12 +371,18 @@ restored, or pruned. To relocate them, stop the panel and copy their server-ID
 directories to the new backup root without changing filenames. The panel
 database remains in its original location.
 
+Manual and scheduled backups keep compatible Java servers online. MCM uses the
+existing console to pause automatic world saves, confirm `save-all flush`, and
+resume saving after creating the archive. S3 uploads happen after saving resumes.
+Running Folia, proxy, and limbo servers stop and restart for backups. If a live
+backup cannot confirm the save commands, stop the server before retrying. Use a
+stopped backup when plugins or mods need to close their files for a consistent copy.
+
 Backup uploads accept validated `.tar.gz` snapshots (up to 2 GiB compressed,
-8 GiB expanded, 100,000 entries). Backups briefly stop and then resume an
-originally running server to capture consistent files. Restores stop the server,
-stage and validate the archive, replace the complete data tree, and retain the
-previous tree under `servers/.mcm-recovery-*` for recovery. A restored server
-remains stopped until an administrator starts it.
+8 GiB expanded, 100,000 entries). Restores stop the server, stage and validate
+the archive, replace the complete data tree, and retain the previous tree under
+`servers/.mcm-recovery-*` for recovery. A restored server remains stopped until an
+administrator starts it.
 
 ### Port Exposure & Multi-Server Networking
 
@@ -778,9 +784,7 @@ For `action: "chain"`, supply an ordered `steps` array of 1–50 objects. Each s
   "enabled": true,
   "steps": [
     { "action": "command", "command": "say Backup Starting" },
-    { "action": "command", "command": "save-all" },
     { "action": "backup", "backup_target": "local" },
-    { "action": "delay", "delay_seconds": 60 },
     { "action": "command", "command": "say Backup Complete" }
   ]
 }

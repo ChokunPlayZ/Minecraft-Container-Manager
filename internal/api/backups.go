@@ -291,6 +291,8 @@ func (s *Server) writeBackupErr(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "backup_conflict", err.Error())
 	case errors.Is(err, backups.ErrNotConfigured):
 		writeError(w, http.StatusServiceUnavailable, "backup_not_configured", "S3 backup storage is not configured")
+	case errors.Is(err, servers.ErrLiveBackupUnavailable):
+		writeError(w, http.StatusConflict, "live_backup_unavailable", err.Error())
 	case errors.Is(err, servers.ErrWorldBusy), errors.Is(err, servers.ErrNBTBusy):
 		writeError(w, http.StatusConflict, "server_busy", err.Error())
 	case errors.Is(err, servers.ErrNotFound):

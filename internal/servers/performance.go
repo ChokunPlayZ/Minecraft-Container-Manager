@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -257,7 +255,7 @@ func (s *Store) samplePerformance(ctx context.Context, srv Server, at time.Time)
 
 func (s *Store) sampleGameMetrics(ctx context.Context, srv Server, mode string, sample *PerformanceSample) string {
 	query := func(command string, done func(string) bool) (string, error) {
-		return s.performanceCommand(ctx, srv, command, 3*time.Second, done)
+		return s.consoleCommandResponse(ctx, srv, command, 3*time.Second, done)
 	}
 	if mode == "rcon" {
 		client, err := s.rconDial(ctx, srv.ID)
@@ -336,15 +334,15 @@ func sparkCommand(serverType string) string {
 // console stdin and needs no exposed RCON port. Container output is a fallback
 // for servers which do not write latest.log. Reading is bounded, and only bytes
 // appended after issuing the command are considered a response.
-func (s *Store) performanceCommand(ctx context.Context, srv Server, command string, timeout time.Duration, done func(string) bool) (string, error) {
+func (s *Store) consoleCommandResponse(ctx context.Context, srv Server, command string, timeout time.Duration, done func(string) bool) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	file, err := os.Open(filepath.Join(s.dataPath(srv.ID), "logs", "latest.log"))
+	file, err := s.openServerLog(srv.ID, "logs/latest.log")
 	if err != nil {
 		if runtime, ok := s.docker.(interface {
 			LogsSince(context.Context, string, time.Time) (io.ReadCloser, error)
 		}); ok {
-			return s.performanceCommandStream(ctx, srv, command, done, runtime.LogsSince)
+			return s.consoleCommandResponseStream(ctx, srv, command, done, runtime.LogsSince)
 		}
 		client, dialErr := s.rconDial(ctx, srv.ID)
 		if dialErr != nil || client == nil {
@@ -394,7 +392,7 @@ func trimPerformanceOutput(out *strings.Builder) {
 	}
 }
 
-func (s *Store) performanceCommandStream(ctx context.Context, srv Server, command string, done func(string) bool, logs func(context.Context, string, time.Time) (io.ReadCloser, error)) (string, error) {
+func (s *Store) consoleCommandResponseStream(ctx context.Context, srv Server, command string, done func(string) bool, logs func(context.Context, string, time.Time) (io.ReadCloser, error)) (string, error) {
 	stream, err := logs(ctx, srv.ContainerID, time.Now())
 	if err != nil {
 		return "", err
@@ -579,12 +577,12 @@ func (s *Store) captureSparkReport(srv Server, report SparkReport) {
 		out = strings.ToLower(out)
 		return strings.Contains(out, "already") && (strings.Contains(out, "running") || strings.Contains(out, "started") || strings.Contains(out, "active"))
 	}
-	out, err := s.performanceCommand(ctx, srv, sparkCommand(srv.ServerType)+" profiler start --timeout 60", 85*time.Second, func(out string) bool {
+	out, err := s.consoleCommandResponse(ctx, srv, sparkCommand(srv.ServerType)+" profiler start --timeout 60", 85*time.Second, func(out string) bool {
 		return sparkURLRE.MatchString(out) || sparkFailure(out) || existing(out)
 	})
 	if existing(out) {
 		report.Existing = true
-		out, err = s.performanceCommand(ctx, srv, sparkCommand(srv.ServerType)+" profiler open", 10*time.Second, func(out string) bool { return sparkURLRE.MatchString(out) || sparkFailure(out) })
+		out, err = s.consoleCommandResponse(ctx, srv, sparkCommand(srv.ServerType)+" profiler open", 10*time.Second, func(out string) bool { return sparkURLRE.MatchString(out) || sparkFailure(out) })
 	}
 	url := sparkURLRE.FindString(ansiRE.ReplaceAllString(out, ""))
 	status, message := "completed", ""

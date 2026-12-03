@@ -43,7 +43,7 @@ func TestSeparateBackupMediaLifecycle(t *testing.T) {
 
 	// Staging must also use the backup media, even when TMPDIR is unusable.
 	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing-system-temp"))
-	archive, err := s.archiveWorld(ctx, serverID)
+	archive, err := s.archiveWorld(ctx, serverID, false)
 	if err != nil {
 		t.Fatal(err)
 	}

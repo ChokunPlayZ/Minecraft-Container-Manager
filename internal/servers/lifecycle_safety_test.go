@@ -63,7 +63,7 @@ func TestDataOperationExcludesStartsAndWorldChanges(t *testing.T) {
 	release := make(chan struct{})
 	finished := make(chan error, 1)
 	go func() {
-		finished <- s.WithStoppedData(context.Background(), "review-server", true, func(context.Context) error { close(entered); <-release; return nil })
+		finished <- s.WithSnapshotData(context.Background(), "review-server", true, func(context.Context, bool) error { close(entered); <-release; return nil })
 	}()
 	<-entered
 	attempted := make(chan struct{})
