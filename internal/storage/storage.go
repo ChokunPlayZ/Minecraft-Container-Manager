@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -19,6 +20,9 @@ import (
 var ErrUnsafe = errors.New("unsafe storage path or file")
 var idPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 
+// MaxArchiveBytes bounds what an uploaded or downloaded ZIP may expand to.
+// Backups are limited by free disk space instead, because server files can
+// legitimately be much larger.
 const MaxArchiveBytes int64 = 8 << 30
 const MaxArchiveEntries = 100000
 const MaxUploadBytes int64 = 2 << 30
@@ -133,7 +137,7 @@ func Write(ctx context.Context, root *os.Root, name string, src io.Reader, limit
 		return 0, err
 	}
 	defer root.Remove(temp)
-	n, err := io.Copy(f, io.LimitReader(&contextReader{ctx, src}, limit+1))
+	n, err := io.Copy(f, io.LimitReader(&contextReader{ctx, src}, pastLimit(limit)))
 	if err == nil && n > limit {
 		err = fmt.Errorf("file exceeds %d byte limit", limit)
 	}
@@ -164,11 +168,20 @@ func (r *contextReader) Read(p []byte) (int, error) {
 	return r.r.Read(p)
 }
 func Copy(ctx context.Context, w io.Writer, r io.Reader, limit int64) (int64, error) {
-	n, err := io.Copy(w, io.LimitReader(&contextReader{ctx, r}, limit+1))
+	n, err := io.Copy(w, io.LimitReader(&contextReader{ctx, r}, pastLimit(limit)))
 	if err == nil && n > limit {
 		err = fmt.Errorf("archive exceeds byte limit")
 	}
 	return n, err
+}
+
+// pastLimit reads one byte beyond limit to detect oversized input. A limit of
+// math.MaxInt64 means unbounded, where adding one would overflow.
+func pastLimit(limit int64) int64 {
+	if limit == math.MaxInt64 {
+		return limit
+	}
+	return limit + 1
 }
 func Relative(root *os.Root, absolute string) string {
 	rel, _ := filepath.Rel(root.Name(), absolute)

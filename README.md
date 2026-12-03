@@ -378,11 +378,13 @@ Running Folia, proxy, and limbo servers stop and restart for backups. If a live
 backup cannot confirm the save commands, stop the server before retrying. Use a
 stopped backup when plugins or mods need to close their files for a consistent copy.
 
-Backup uploads accept validated `.tar.gz` snapshots (up to 2 GiB compressed,
-8 GiB expanded, 100,000 entries). Restores stop the server, stage and validate
-the archive, replace the complete data tree, and retain the previous tree under
-`servers/.mcm-recovery-*` for recovery. A restored server remains stopped until an
-administrator starts it.
+Backups have no fixed size limit. A restore needs enough free space on the
+server disk to unpack the backup and still leave 256 MiB free for running
+servers. Uploaded backups must be validated `.tar.gz` snapshots of up to 2 GiB
+compressed, and a restored archive can hold up to 100,000 entries. Restores
+stop the server, stage and validate the archive, replace the complete data
+tree, and retain the previous tree under `servers/.mcm-recovery-*` for
+recovery. A restored server remains stopped until an administrator starts it.
 
 ### Port Exposure & Multi-Server Networking
 

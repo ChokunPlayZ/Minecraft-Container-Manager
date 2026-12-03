@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,6 +32,14 @@ const (
 
 // ErrNotFound is returned when a backup record does not exist.
 var ErrNotFound = errors.New("backup not found")
+
+// ErrInsufficientSpace means a backup expands to more than the server disk can hold.
+var ErrInsufficientSpace = errors.New("not enough free disk space to restore this backup")
+
+// restoreReserve stays free while a backup expands, so running servers and the
+// panel database can keep writing. Bounding expansion by free space also stops
+// a damaged or hostile upload from filling the disk.
+const restoreReserve int64 = 256 << 20
 
 // ErrNotConfigured is returned when no S3 endpoint is configured.
 var ErrNotConfigured = errors.New("S3 backup storage is not configured")
@@ -117,6 +126,7 @@ type Store struct {
 	slots          chan struct{}
 	coordinate     func(context.Context, string, bool, func(context.Context, bool) error) error
 	shutdown       context.Context
+	freeSpace      func(path string) (int64, error)
 }
 
 // SetNotifier must be called before backup operations start.
@@ -145,6 +155,7 @@ func New(handle *sql.DB, cfg S3Config, dataDir string, backupDir ...string) *Sto
 		backupDir:   filepath.Join(dataDir, "backups"),
 		progress:    make(map[string]*BackupProgress),
 		subscribers: make(map[string][]chan BackupProgress),
+		freeSpace:   storage.AvailableBytes,
 	}
 	if len(backupDir) > 0 && backupDir[0] != "" {
 		s.backupDir = filepath.Clean(backupDir[0])
@@ -622,7 +633,7 @@ func (s *Store) uploadBackupLocked(ctx context.Context, serverID, name string, r
 		_, err = tmpFile.Seek(0, io.SeekStart)
 	}
 	if err == nil {
-		err = storage.ExtractTarGz(ctx, tmpFile, nil)
+		err = s.expandArchive(ctx, tmpFile, nil)
 	}
 	if err == nil {
 		if target == "local" {
@@ -811,7 +822,7 @@ func (s *Store) restoreLocked(ctx context.Context, backupID string) error {
 		},
 	}
 
-	if _, err := storage.Copy(ctx, cw, rc, storage.MaxArchiveBytes+(64<<20)); err != nil {
+	if _, err := storage.Copy(ctx, cw, rc, math.MaxInt64); err != nil {
 		out.Close()
 		os.Remove(archivePath)
 		s.SetProgress(b.ServerID, BackupProgress{
@@ -965,7 +976,6 @@ func (s *Store) archiveWorld(ctx context.Context, serverID string, live bool) (a
 	}()
 	gz := gzip.NewWriter(f)
 	tw := tar.NewWriter(gz)
-	budget := storage.NewBudget(storage.MaxArchiveBytes)
 	err = fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -1031,7 +1041,7 @@ func (s *Store) archiveWorld(ctx context.Context, serverID string, live bool) (a
 			// The server can append to its console log even while world saves are paused.
 			reader = io.LimitReader(file, info.Size())
 		}
-		n, err := storage.Copy(ctx, budget.Writer(tw), reader, info.Size())
+		n, err := storage.Copy(ctx, tw, reader, info.Size())
 		if err != nil || n != info.Size() {
 			if err == nil {
 				err = errors.New("file changed during backup")
@@ -1104,7 +1114,7 @@ func (s *Store) extractWorld(ctx context.Context, serverID, archivePath string, 
 		return err
 	}
 	s.SetProgress(serverID, BackupProgress{ID: backupID, Operation: "restore", Stage: "extracting", Percent: 20, Message: "Validating and staging backup"})
-	err = storage.ExtractTarGz(ctx, f, stage)
+	err = s.expandArchive(ctx, f, stage)
 	f.Close()
 	stage.Close()
 	if err != nil {
@@ -1125,6 +1135,21 @@ func (s *Store) extractWorld(ctx context.Context, serverID, archivePath string, 
 	}
 	s.SetProgress(serverID, BackupProgress{ID: backupID, Operation: "restore", Stage: "completed", Percent: 100, Message: "Backup restored; previous data retained in " + recovery})
 	return nil
+}
+
+// expandArchive validates a backup and, given a stage root, unpacks it there.
+// Server files often exceed any fixed cap, so the limit is the free space left
+// on the server disk after restoreReserve.
+func (s *Store) expandArchive(ctx context.Context, archive io.Reader, stage *os.Root) error {
+	available, err := s.freeSpace(filepath.Join(s.dataDir, "servers"))
+	if err != nil {
+		return fmt.Errorf("check free disk space: %w", err)
+	}
+	err = storage.ExtractTarGz(ctx, archive, stage, max(available-restoreReserve, 0))
+	if errors.Is(err, storage.ErrArchiveTooLarge) {
+		return fmt.Errorf("%w: %s is free on the server disk and %s must stay free for running servers", ErrInsufficientSpace, formatBytes(available), formatBytes(restoreReserve))
+	}
+	return err
 }
 
 // SetDataCoordinator connects snapshots to the server lifecycle before jobs start.

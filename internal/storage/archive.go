@@ -4,15 +4,19 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"strings"
 )
 
-// ExtractTarGz validates every member, enforces budgets, and verifies gzip CRC.
-// A nil root validates without publishing any files.
-func ExtractTarGz(ctx context.Context, reader io.Reader, root *os.Root) error {
+// ErrArchiveTooLarge means an archive expands to more bytes than the caller allowed.
+var ErrArchiveTooLarge = errors.New("archive expands beyond the allowed size")
+
+// ExtractTarGz validates every member, stops once the expanded size would pass
+// limit, and verifies gzip CRC. A nil root validates without publishing files.
+func ExtractTarGz(ctx context.Context, reader io.Reader, root *os.Root, limit int64) error {
 	gz, err := gzip.NewReader(reader)
 	if err != nil {
 		return fmt.Errorf("backup must be a valid tar.gz archive: %w", err)
@@ -41,8 +45,11 @@ func ExtractTarGz(ctx context.Context, reader io.Reader, root *os.Root) error {
 		if err != nil || name == "." && hdr.Typeflag != tar.TypeDir {
 			return ErrUnsafe
 		}
-		if hdr.Size < 0 || hdr.Size > MaxArchiveBytes-expanded {
-			return fmt.Errorf("archive exceeds expanded byte limit")
+		if hdr.Size < 0 {
+			return fmt.Errorf("archive member %q has an invalid size", name)
+		}
+		if hdr.Size > limit-expanded {
+			return ErrArchiveTooLarge
 		}
 		if seen[name] && hdr.Typeflag != tar.TypeDir {
 			return fmt.Errorf("duplicate archive member %q", name)
@@ -64,9 +71,9 @@ func ExtractTarGz(ctx context.Context, reader io.Reader, root *os.Root) error {
 			}
 			var n int64
 			if root == nil {
-				n, err = Copy(ctx, io.Discard, tr, MaxArchiveBytes-expanded)
+				n, err = Copy(ctx, io.Discard, tr, limit-expanded)
 			} else {
-				n, err = Write(ctx, root, name, tr, MaxArchiveBytes-expanded, 0644)
+				n, err = Write(ctx, root, name, tr, limit-expanded, 0644)
 			}
 			expanded += n
 			if err != nil {

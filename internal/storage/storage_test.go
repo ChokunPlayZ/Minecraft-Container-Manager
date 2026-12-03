@@ -1,8 +1,12 @@
 package storage
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -90,5 +94,54 @@ func TestPublishRollsBackDirectoryAndFiles(t *testing.T) {
 	}
 	if _, err = root.Stat("libraries/new/library.jar"); !os.IsNotExist(err) {
 		t.Fatal("rollback kept new file")
+	}
+}
+
+func tarGz(t *testing.T, name, content string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0644, Size: int64(len(content)), Typeflag: tar.TypeReg}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write([]byte(content)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestExtractTarGzStopsAtCallerLimit(t *testing.T) {
+	archive := tarGz(t, "world/region.mca", "0123456789")
+	root, err := OpenServer(t.TempDir(), "server")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err = ExtractTarGz(context.Background(), bytes.NewReader(archive), root, 9); !errors.Is(err, ErrArchiveTooLarge) {
+		t.Fatalf("expected ErrArchiveTooLarge, got %v", err)
+	}
+	if _, err = root.Stat("world/region.mca"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("oversized member was written: %v", err)
+	}
+	if err = ExtractTarGz(context.Background(), bytes.NewReader(archive), root, 10); err != nil {
+		t.Fatalf("archive at the limit: %v", err)
+	}
+	if err = ExtractTarGz(context.Background(), bytes.NewReader(archive), nil, math.MaxInt64); err != nil {
+		t.Fatalf("unbounded validation: %v", err)
+	}
+}
+
+func TestCopyAcceptsUnboundedLimit(t *testing.T) {
+	var out bytes.Buffer
+	n, err := Copy(context.Background(), &out, strings.NewReader("backup"), math.MaxInt64)
+	if err != nil || n != 6 || out.String() != "backup" {
+		t.Fatalf("Copy = %d, %q, %v", n, out.String(), err)
 	}
 }

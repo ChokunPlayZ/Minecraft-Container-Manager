@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/mcm-panel/mcm/internal/storage"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -56,7 +57,7 @@ func (c *s3Client) putObject(ctx context.Context, key string, body io.Reader, pr
 		}
 		defer os.Remove(f.Name())
 		defer f.Close()
-		if _, err = storage.Copy(ctx, f, body, storage.MaxArchiveBytes); err != nil {
+		if _, err = storage.Copy(ctx, f, body, math.MaxInt64); err != nil {
 			return err
 		}
 		if _, err = f.Seek(0, io.SeekStart); err != nil {
@@ -69,7 +70,7 @@ func (c *s3Client) putObject(ctx context.Context, key string, body io.Reader, pr
 		return err
 	}
 	hash := sha256.New()
-	size, err := storage.Copy(ctx, hash, source, storage.MaxArchiveBytes)
+	size, err := storage.Copy(ctx, hash, source, math.MaxInt64)
 	if err != nil {
 		return err
 	}
