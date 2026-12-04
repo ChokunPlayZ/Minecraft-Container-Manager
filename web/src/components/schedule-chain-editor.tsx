@@ -74,7 +74,7 @@ export function ScheduleChainEditor({ steps, onChange, disabled }: {
         <Button type="button" variant="outline" size="sm" disabled={disabled || steps.length >= maxChainSteps} onClick={add}><Plus className="h-4 w-4" />Add step</Button>
         <span className="text-xs tabular-nums text-muted-foreground">{steps.length} / {maxChainSteps} steps</span>
       </div>
-      <p className="max-w-prose text-xs leading-relaxed text-muted-foreground">Console commands require a running server. Add a wait step after starting or restarting a server, including backups that restart Folia, proxies, or limbo servers.</p>
+      <p className="max-w-prose text-xs leading-relaxed text-muted-foreground">Console commands require a running server. Add a wait step after any step that starts the server.</p>
     </div>
   );
 }

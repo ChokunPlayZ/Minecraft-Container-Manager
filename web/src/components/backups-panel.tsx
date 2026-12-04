@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Archive, CheckCircle2, Download, Loader2, Plus, RefreshCw, RotateCcw, Search, ShieldCheck, ShieldOff, Trash2, Undo2, UploadCloud } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import type { BackupPolicy, BackupProgress, BackupRecord, Server } from '../api/types';
+import { BackupDowntimeNotice } from './backup-downtime-notice';
 import { BackupRetentionSettings } from './backup-retention-settings';
 import { Button } from './ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card';
@@ -291,6 +292,7 @@ export function BackupsPanel({ server }: { server: Server }) {
           {view === 'retention' && <BackupRetentionSettings serverId={server.id} canManage={can('backups.delete', server.id)} disabled={disabled} onCleanup={load} />}
           {/* Create / Upload form */}
           {view === 'backups' && <form className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_160px_auto]" onSubmit={(event) => { event.preventDefault(); if (!disabled) void createBackup(); }}>
+            {canManage && server.backup_requires_stop && <BackupDowntimeNotice className="col-span-full" />}
             <div className="space-y-1.5">
               <Label htmlFor="backup-name">Backup name (optional)</Label>
               <Input

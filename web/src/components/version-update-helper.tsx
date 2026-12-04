@@ -32,6 +32,7 @@ import { Select } from './ui/select';
 import { Input } from './ui/input';
 import { ProgressBar } from './ui/progress';
 import { useModal } from './ui/modal';
+import { BackupDowntimeNotice } from './backup-downtime-notice';
 import { ModJarPickerDialog } from './mod-jar-picker-dialog';
 
 interface VersionUpdateHelperProps {
@@ -285,9 +286,12 @@ export function VersionUpdateHelper({
         ? `\n2. Download and apply ${report.update_count} compatible mod updates`
         : '';
     const step3Num = report.update_count > 0 ? '3' : '2';
+    const backupDowntime = server.backup_requires_stop
+      ? '\n\nIf the server is running, the backup will stop it and disconnect players. It will start again after the archive is created.'
+      : '';
 
     const confirmed = await confirm(
-      `Upgrade "${server.name}" to Minecraft ${v}?\n\nThis will:\n1. Create a full pre-upgrade server backup${modUpdateMsg}\n${step3Num}. Upgrade server software to ${server.server_type} ${v}`,
+      `Upgrade "${server.name}" to Minecraft ${v}?\n\nThis will:\n1. Create a full pre-upgrade server backup${modUpdateMsg}\n${step3Num}. Upgrade server software to ${server.server_type} ${v}${backupDowntime}`,
       {
         title: `Upgrade to Minecraft ${v}`,
         confirmLabel: `Upgrade server & mods`,
@@ -978,6 +982,7 @@ export function VersionUpdateHelper({
               </div>
             </div>
 
+            {server.backup_requires_stop && <BackupDowntimeNotice />}
             {/* Action Bar / Utility Toolbar */}
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-2">
               {/* Filter tabs */}

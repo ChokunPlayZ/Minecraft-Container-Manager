@@ -635,7 +635,7 @@ export function ServerDetailRoute() {
           <div id="server-workspace-panel" role="tabpanel" aria-labelledby={`server-tab-${effectiveTab}`} tabIndex={0} className="outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-lg">
           {effectiveTab === 'overview' && <p className="py-6 text-sm text-muted-foreground">You can view this server’s status. An administrator can grant access to additional server tools.</p>}
           {effectiveTab === 'worlds' && <WorldsPanel key={server.id} serverId={server.id} state={state} serverType={server.server_type} />}
-          {effectiveTab === 'schedules' && <SchedulesPanel key={server.id} serverId={server.id} />}
+          {effectiveTab === 'schedules' && <SchedulesPanel key={server.id} serverId={server.id} backupRequiresStop={server.backup_requires_stop} />}
           {effectiveTab === 'performance' && <PerformancePanel key={server.id} serverId={server.id} isRunning={isRunning} />}
           {effectiveTab === 'console' && (
             <ConsoleViewer serverId={server.id} running={isRunning} canSend={can('console.write', id)} />

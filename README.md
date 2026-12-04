@@ -374,9 +374,10 @@ database remains in its original location.
 Manual and scheduled backups keep compatible Java servers online. MCM uses the
 existing console to pause automatic world saves, confirm `save-all flush`, and
 resume saving after creating the archive. S3 uploads happen after saving resumes.
-Running Folia, proxy, and limbo servers stop and restart for backups. If a live
-backup cannot confirm the save commands, stop the server before retrying. Use a
-stopped backup when plugins or mods need to close their files for a consistent copy.
+Running Folia, proxy, and limbo servers stop and restart for backups. The panel
+shows a downtime warning on their backup and schedule controls. If a live backup
+cannot confirm the save commands, stop the server before retrying. Use a stopped
+backup when plugins or mods need to close their files for a consistent copy.
 
 Backups have no fixed size limit. A restore needs enough free space on the
 server disk to unpack the backup and still leave 256 MiB free for running
@@ -738,6 +739,9 @@ On PATCH, omit `access` to preserve permissions. An included `access` object rep
 | `GET` | `/api/jars/:kind/versions/:v/builds` | Fetch builds for a specific version. |
 | `GET` | `/api/system/java-versions` | List available Java runtime versions supported by the system. |
 | `GET` | `/api/system/capacity` | Get runtime CPU/memory capacity, aggregate measured server usage, and data-directory filesystem space. Requires authentication. Runtime, usage, and disk failures are reported independently so available readings remain visible. |
+
+Server records include `backup_requires_stop`. When true, a backup stops the
+server if it is running and starts it again after the archive is created.
 
 ### Modpack Management
 | Method | Path | Description |

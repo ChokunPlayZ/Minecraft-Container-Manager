@@ -241,7 +241,8 @@ describe('VersionUpdateHelper', () => {
     expect(copiedContent).toContain('Old Mod');
   });
 
-  it('creates pre-upgrade backup when button is clicked', async () => {
+  it('warns before creating a pre-upgrade backup that stops the server', async () => {
+    vi.mocked(api.checkVersionUpgradeCompatibility).mockResolvedValue({ ...mockReport, server_type: 'folia' });
     const backupSpy = vi.spyOn(api, 'createBackup').mockResolvedValue({
       id: 'bk-1',
       name: 'Pre-Upgrade-1.21.1',
@@ -252,7 +253,7 @@ describe('VersionUpdateHelper', () => {
       created_at: new Date().toISOString(),
     });
 
-    render(<VersionUpdateHelper server={mockServer} installedMods={mockMods} />);
+    render(<VersionUpdateHelper server={{ ...mockServer, server_type: 'folia', backup_requires_stop: true }} installedMods={mockMods} />);
 
     const checkBtn = await screen.findByRole('button', { name: /Check Compatibility Now/i });
     await waitFor(() => {
@@ -264,6 +265,7 @@ describe('VersionUpdateHelper', () => {
       expect(screen.getByText('Lithium')).toBeInTheDocument();
     });
 
+    expect(screen.getByText(/disconnect players/i)).toBeInTheDocument();
     const backupBtn = screen.getByRole('button', { name: /Create Backup/i });
     await act(async () => {
       fireEvent.click(backupBtn);

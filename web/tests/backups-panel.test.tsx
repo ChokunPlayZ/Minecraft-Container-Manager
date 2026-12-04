@@ -55,6 +55,19 @@ describe('BackupsPanel', () => {
     expect(screen.getByPlaceholderText('pre-update')).toBeInTheDocument();
     expect(screen.getByText(/stored$/)).toHaveTextContent('10.0 MB');
     expect(screen.getByText('Local')).toBeInTheDocument();
+    expect(screen.queryByText(/disconnect players/i)).not.toBeInTheDocument();
+  });
+
+  it('warns before a backup can stop the selected server', async () => {
+    vi.spyOn(api, 'listBackups').mockResolvedValue({ backups: [] });
+    vi.spyOn(api, 'getBackupProgress').mockResolvedValue({ active: false });
+    vi.spyOn(api, 'subscribeBackupEvents').mockReturnValue(() => {});
+
+    render(<BackupsPanel server={{ ...mockServer, server_type: 'folia', backup_requires_stop: true }} />);
+
+    expect(await screen.findByText('No backups yet')).toBeInTheDocument();
+    expect(screen.getByText(/disconnect players/i)).toHaveTextContent('The server will start again after the archive is created.');
+    expect(screen.getByRole('button', { name: 'Create backup' })).toBeEnabled();
   });
 
   it('displays active progress bar when backup progress is active on mount', async () => {

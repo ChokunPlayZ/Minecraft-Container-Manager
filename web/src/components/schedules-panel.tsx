@@ -10,6 +10,7 @@ import { Select } from './ui/select';
 import { Switch } from './ui/switch';
 import { useModal } from './ui/modal';
 import { backupTargets, stepLabel } from '../lib/schedules';
+import { BackupDowntimeNotice } from './backup-downtime-notice';
 import { ScheduleChainEditor } from './schedule-chain-editor';
 
 const presets = [
@@ -55,7 +56,11 @@ function localTime(value: string, timezone: string): string {
 
 const errorMessage = (err: unknown, fallback: string) => err instanceof ApiError ? err.detail : fallback;
 
-export function SchedulesPanel({ serverId }: { serverId: string }) {
+function includesBackup(task: Pick<ScheduleInput, 'action' | 'steps'>): boolean {
+  return task.action === 'backup' || (task.action === 'chain' && !!task.steps?.some((step) => step.action === 'backup'));
+}
+
+export function SchedulesPanel({ serverId, backupRequiresStop }: { serverId: string; backupRequiresStop?: boolean }) {
   const can = usePermissions();
   const canManage = can('schedules.manage', serverId);
   const [tasks, setTasks] = useState<ScheduledTask[]>([]);
@@ -134,7 +139,10 @@ export function SchedulesPanel({ serverId }: { serverId: string }) {
   }
 
   async function runNow(task: ScheduledTask) {
-    if (!(await confirm(`Run “${task.name}” (${actions[task.action].toLowerCase()}) now? Its schedule and next run are not changed.`, { title: 'Run task now', confirmLabel: 'Run now' }))) return;
+    const downtime = backupRequiresStop && includesBackup(task)
+      ? '\n\nIf the server is running when the backup starts, it will stop and disconnect players, then start again after the archive is created.'
+      : '';
+    if (!(await confirm(`Run “${task.name}” (${actions[task.action].toLowerCase()}) now? Its schedule and next run are not changed.${downtime}`, { title: 'Run task now', confirmLabel: 'Run now' }))) return;
     setBusy(true); setError(null);
     try {
       const updated = await api.runSchedule(serverId, task.id);
@@ -170,6 +178,7 @@ export function SchedulesPanel({ serverId }: { serverId: string }) {
 
       {loadError && <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-4 text-sm"><p className="text-destructive">{loadError}</p><Button variant="outline" size="sm" onClick={() => setReload((value) => value + 1)}><RefreshCw className="h-4 w-4" />Retry</Button></div>}
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      {!editing && backupRequiresStop && tasks.some(includesBackup) && <BackupDowntimeNotice />}
 
       {editing && (
         <form onSubmit={(event) => void save(event)} className="space-y-5 rounded-lg border bg-card p-4 sm:p-6" aria-label={editing === 'new' ? 'New schedule' : 'Edit schedule'}>
@@ -186,7 +195,7 @@ export function SchedulesPanel({ serverId }: { serverId: string }) {
             {frequency === 'interval' && <div className="min-w-0 space-y-1.5 sm:col-span-2"><Label htmlFor="schedule-interval">Interval (minutes)</Label><Input id="schedule-interval" type="number" required min={1} max={153722867} step={1} value={intervalMinutes(input.cron) ?? ''} aria-describedby="schedule-interval-help" onChange={(event) => setInput({ ...input, cron: `@every ${event.target.value}m` })} /><p id="schedule-interval-help" className="text-xs text-muted-foreground">Repeat at this interval from when the schedule is saved or resumed. Use 720 minutes for every 12 hours.</p></div>}
           </fieldset>
           {input.action === 'restart' && <p className="text-sm text-muted-foreground">Restart gracefully stops the server, then starts it. A stopped server will also start.</p>}
-          {input.action === 'backup' && <p className="text-sm text-muted-foreground">Compatible Java servers stay online during backups. Running Folia, proxy, and limbo servers stop for the backup and then start again.</p>}
+          {backupRequiresStop && includesBackup(input) && <BackupDowntimeNotice />}
           <div className="flex flex-wrap items-center justify-between gap-4 border-t pt-4">
             <div className="flex items-center gap-2"><Switch id="schedule-enabled" checked={input.enabled} disabled={!canManage || busy} onCheckedChange={(enabled) => setInput({ ...input, enabled })} /><Label htmlFor="schedule-enabled">Enable schedule</Label></div>
             <div className="flex gap-2"><Button type="button" variant="outline" disabled={!canManage || busy} onClick={() => { setEditing(null); setError(null); }}>Cancel</Button><Button type="submit" disabled={!canManage || busy}>{busy ? 'Saving…' : editing === 'new' ? 'Create schedule' : 'Save changes'}</Button></div>

@@ -33,7 +33,7 @@ func (s *Store) WithSnapshotData(ctx context.Context, id string, restore bool, o
 	if task := s.GetTaskProgress(id); task != nil && task.Stage != "completed" && task.Stage != "failed" {
 		return ErrWorldBusy
 	}
-	if !restore && supportsLiveBackup(srv.ServerType) {
+	if !restore && !srv.BackupRequiresStop {
 		s.fileEditMu.Lock()
 		defer s.fileEditMu.Unlock()
 		if s.nbtStopped(ctx, srv) {

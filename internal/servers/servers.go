@@ -101,6 +101,8 @@ type Server struct {
 	RebuildReasons []string    `json:"rebuild_reasons,omitempty"`
 	CreatedAt      string      `json:"created_at"`
 	UpdatedAt      string      `json:"updated_at"`
+
+	BackupRequiresStop bool `json:"backup_requires_stop"`
 }
 
 // ServerStats represents consolidated resource consumption metrics for a server.
@@ -514,6 +516,7 @@ func (s *Store) List(ctx context.Context) ([]Server, error) {
 			return nil, err
 		}
 		srv.ExtraPorts = decodeExtraPorts(extra)
+		srv.BackupRequiresStop = !supportsLiveBackup(srv.ServerType)
 		calcUptime(&srv)
 		srv.NeedsRebuild, srv.RebuildReasons = checkRebuildNeeded(&srv, rawConfig)
 		out = append(out, srv)
@@ -539,6 +542,7 @@ func (s *Store) Get(ctx context.Context, id string) (Server, error) {
 		return Server{}, err
 	}
 	srv.ExtraPorts = decodeExtraPorts(extra)
+	srv.BackupRequiresStop = !supportsLiveBackup(srv.ServerType)
 	calcUptime(&srv)
 	srv.NeedsRebuild, srv.RebuildReasons = checkRebuildNeeded(&srv, rawConfig)
 	return srv, nil

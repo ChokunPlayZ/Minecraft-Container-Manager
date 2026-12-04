@@ -168,13 +168,18 @@ func TestSnapshotDataForStoppedBackupsProxiesAndRestores(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, srv := newPerformanceStore(t, tc.kind, "1.21.1", tc.initialState)
+			ctx := context.Background()
+			list, err := s.List(ctx)
+			wantStop := tc.kind == "velocity"
+			if err != nil || len(list) != 1 || list[0].BackupRequiresStop != wantStop || srv.BackupRequiresStop != wantStop {
+				t.Fatalf("backup stop requirement for %s: Get = %v, List = %+v, err = %v", tc.kind, srv.BackupRequiresStop, list, err)
+			}
 			runtime := &fakeRuntime{
 				inspectState: &docker.ContainerState{Status: tc.initialState},
 				existing:     map[string]bool{srv.ContainerID: true},
 			}
 			s.docker = runtime
-			ctx := context.Background()
-			err := s.WithSnapshotData(ctx, srv.ID, tc.restore, func(_ context.Context, live bool) error {
+			err = s.WithSnapshotData(ctx, srv.ID, tc.restore, func(_ context.Context, live bool) error {
 				if live || runtime.inspectState.Status != StateStopped {
 					t.Fatal("offline snapshot was taken with an active server")
 				}

@@ -57,6 +57,7 @@ export interface Server {
   uptime_seconds?: number;
   needs_rebuild?: boolean;
   rebuild_reasons?: string[];
+  backup_requires_stop?: boolean;
   created_at: string;
   updated_at: string;
 }

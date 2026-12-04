@@ -102,11 +102,12 @@ describe('SchedulesPanel', () => {
     const create = vi.spyOn(api, 'createSchedule').mockImplementation(async (_id, input) => task(input));
     const update = vi.spyOn(api, 'updateSchedule').mockImplementation(async (_id, _taskId, input) => task(input));
     const user = userEvent.setup();
-    render(<SchedulesPanel serverId="one" />);
+    render(<SchedulesPanel serverId="one" backupRequiresStop />);
     await user.click(await screen.findByRole('button', { name: 'Add schedule' }));
     await user.type(screen.getByLabelText('Task name'), 'Offsite snapshot');
     await user.click(screen.getByLabelText('Action'));
     await user.click(screen.getByRole('option', { name: 'Create backup' }));
+    expect(within(screen.getByRole('form')).getByText(/disconnect players/i)).toBeInTheDocument();
     await user.click(screen.getByLabelText('Backup target'));
     await user.click(screen.getByRole('option', { name: 'Remote (S3)' }));
     await user.click(screen.getByRole('button', { name: 'Create schedule' }));
@@ -130,8 +131,24 @@ describe('SchedulesPanel', () => {
     await user.click(screen.getByLabelText('Action'));
     await user.click(screen.getByRole('option', { name: 'Restart server' }));
     expect(screen.queryByLabelText('Backup target')).not.toBeInTheDocument();
+    expect(within(screen.getByRole('form')).queryByText(/disconnect players/i)).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(update).toHaveBeenLastCalledWith('one', 'task-1', expect.objectContaining({ action: 'restart', backup_target: '' })));
+  });
+
+  it('warns in the Run now dialog for a chain containing a backup', async () => {
+    const chain = task({ name: 'Announced backup', action: 'chain', steps: backupSteps });
+    vi.spyOn(api, 'listSchedules').mockResolvedValue({ schedules: [chain], default_timezone: 'UTC' });
+    const run = vi.spyOn(api, 'runSchedule').mockResolvedValue({ ...chain, last_status: 'running' });
+    const user = userEvent.setup();
+    render(<SchedulesPanel serverId="one" backupRequiresStop />);
+
+    await user.click(await screen.findByRole('button', { name: 'Run Announced backup now' }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Run task now' }));
+    expect(dialog.getByText(/disconnect players/i)).toBeInTheDocument();
+    expect(run).not.toHaveBeenCalled();
+    await user.click(dialog.getByRole('button', { name: 'Run now' }));
+    await waitFor(() => expect(run).toHaveBeenCalledWith('one', chain.id));
   });
 
   it('creates a backup at a fixed interval without a console command', async () => {
