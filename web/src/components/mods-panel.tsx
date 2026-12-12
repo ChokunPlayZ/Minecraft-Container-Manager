@@ -31,6 +31,7 @@ import { Input } from './ui/input';
 import { ProgressBar } from './ui/progress';
 import { useModal } from './ui/modal';
 import { CatalogBrowser } from './catalog-browser';
+import { ClientModWarnings } from './client-mod-warnings';
 import { ModpacksPanel } from './modpacks-panel';
 import { VersionUpdateHelper } from './version-update-helper';
 
@@ -591,6 +592,9 @@ export function ModsPanel({ server }: { server: Server }) {
         </div>
 
         {/* Tab 1: Installed Mods / Plugins */}
+        {activeTab === 'installed' && type === 'mods' && (
+          <ClientModWarnings server={server} mods={items} canManage={can('mods.manage', server.id)} onChanged={() => load()} />
+        )}
         {activeTab === 'installed' && (
           <Card>
             <CardHeader className="pb-3">

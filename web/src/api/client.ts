@@ -5,6 +5,7 @@ import { ensureCsrf, safeMethods } from './csrf';
 import { announceUpdateDiscovery } from '../lib/update-discovery';
 import { observePanelBuild } from '../lib/panel-build';
 import type {
+  ModDiagnosis,
   PanelUpdateStatus,
   UpdateCheckerStatus,
   DiscordSettings,
@@ -496,6 +497,8 @@ export const api = {
       { method: 'POST' },
     ).then(announceUpdateDiscovery);
   },
+
+  diagnoseMods: (serverId: string) => request<ModDiagnosis>(`/api/servers/${serverId}/mods/diagnose`),
 
   checkVersionUpgradeCompatibility: (serverId: string, targetVersion: string, force = false) => {
     const q = new URLSearchParams();

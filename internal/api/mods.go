@@ -256,3 +256,13 @@ func (s *Server) handleSanitizeClientMods(w http.ResponseWriter, r *http.Request
 		"count":       len(quarantined),
 	})
 }
+
+// handleDiagnoseMods suggests which mods to disable after a failed start.
+func (s *Server) handleDiagnoseMods(w http.ResponseWriter, r *http.Request) {
+	diag, err := s.servers.DiagnoseModCrash(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.writeServerErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, diag)
+}

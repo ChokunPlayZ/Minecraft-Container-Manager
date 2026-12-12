@@ -192,6 +192,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/servers/{id}/mods/updates/check", s.requirePermission("mods.manage", s.wrapJSON(s.handleCheckModUpdates)))
 	s.mux.HandleFunc("POST /api/servers/{id}/mods/batch-update", s.requirePermission("mods.manage", s.wrapJSON(s.handleBatchUpdateMods)))
 	s.mux.HandleFunc("GET /api/servers/{id}/mods/upgrade-check", s.requirePermission("mods.read", s.wrapJSON(s.handleCheckVersionUpgrade)))
+	s.mux.HandleFunc("GET /api/servers/{id}/mods/diagnose", s.requirePermission("mods.read", s.wrapJSON(s.handleDiagnoseMods)))
 	s.mux.HandleFunc("POST /api/servers/{id}/mods/upgrade-apply", s.requirePermission("mods.manage", s.wrapJSON(s.handleApplyVersionUpgrade)))
 	s.mux.HandleFunc("GET /api/servers/{id}/mods/{name}/versions", s.requirePermission("mods.read", s.wrapJSON(s.handleGetModVersions)))
 	s.mux.HandleFunc("POST /api/servers/{id}/mods/{name}/update", s.requirePermission("mods.manage", s.wrapJSON(s.handleUpdateMod)))

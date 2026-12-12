@@ -206,6 +206,23 @@ export async function lookupModrinthVersionFiles(
 }
 
 /**
+ * Returns the SHA1 hashes of files whose Modrinth project declares it cannot
+ * run on a server (server_side "unsupported"). Files not on Modrinth are skipped.
+ */
+export async function findServerUnsupportedHashes(sha1s: string[], signal?: AbortSignal): Promise<Set<string>> {
+  const versions = await lookupModrinthVersionFiles(sha1s, 'sha1', signal);
+  const projectByHash = Object.entries(versions).map(([hash, v]) => [hash, v.project_id] as const);
+  const ids = [...new Set(projectByHash.map(([, id]) => id))];
+  const unsupported = new Set<string>();
+  for (let i = 0; i < ids.length; i += 100) {
+    for (const p of await getProjects(ids.slice(i, i + 100), signal)) {
+      if (p.server_side === 'unsupported') unsupported.add(p.id);
+    }
+  }
+  return new Set(projectByHash.filter(([, id]) => unsupported.has(id)).map(([hash]) => hash));
+}
+
+/**
  * Checks if a Modrinth project is already installed in the server.
  */
 export function isModInstalled(

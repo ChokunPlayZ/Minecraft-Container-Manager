@@ -452,6 +452,21 @@ export interface Mod {
   provider?: ModProvider;
   release_type?: string;
   catalog_version_id?: string;
+  is_client_only?: boolean;
+  client_only_reason?: string;
+}
+
+export interface ModSuspect {
+  file: string;
+  mod_id?: string;
+  kind: 'client_code' | 'dependency' | 'added_since_last_start';
+  detail: string;
+}
+
+export interface ModDiagnosis {
+  failed: boolean;
+  suspects: ModSuspect[];
+  failed_mods?: string[];
 }
 
 export interface ModList {
