@@ -749,22 +749,28 @@ export const api = {
     return res.blob();
   },
 
-  uploadFiles: (
+  uploadFiles: async (
     serverId: string,
     files: File[],
     dir: string,
     onProgress?: (loaded: number, total: number) => void,
   ): Promise<FileEntry[]> => {
     const q = dir ? `?dir=${encodeURIComponent(dir)}` : '';
-    const parts: Array<[string, Blob | string]> = [];
-    for (const file of files) {
-      parts.push(['file', file]);
+    const total = files.reduce((acc, f) => acc + f.size, 0);
+    const entries: FileEntry[] = [];
+    let done = 0;
+    for (const batch of batchFiles(files, UPLOAD_BATCH_BYTES)) {
+      const batchBytes = batch.reduce((acc, f) => acc + f.size, 0);
+      const result = await uploadWithProgress<FileEntry[]>(
+        `/api/servers/${serverId}/files/upload${q}`,
+        batch.map((file) => ['file', file] as [string, Blob]),
+        onProgress && ((loaded, batchTotal) => onProgress(done + (batchTotal > 0 ? (loaded / batchTotal) * batchBytes : 0), total)),
+      );
+      if (Array.isArray(result)) entries.push(...result);
+      done += batchBytes;
+      onProgress?.(done, total);
     }
-    return uploadWithProgress<FileEntry[]>(
-      `/api/servers/${serverId}/files/upload${q}`,
-      parts,
-      onProgress,
-    );
+    return entries;
   },
 
   archiveFile: (serverId: string, source: string, name?: string, dir?: string) =>
@@ -930,6 +936,27 @@ export interface InstallInput {
 
 // uploadWithProgress uploads a multipart body while reporting progress. The
 // endpoint must return the JSON type T on success.
+// Cloudflare rejects request bodies over 100 MB, so multi-file uploads are sent
+// in batches below that. A single larger file still goes alone in one request.
+const UPLOAD_BATCH_BYTES = 90 * 1024 * 1024;
+
+export function batchFiles<F extends { size: number }>(files: F[], limit: number): F[][] {
+  const batches: F[][] = [];
+  let current: F[] = [];
+  let size = 0;
+  for (const file of files) {
+    if (current.length > 0 && size + file.size > limit) {
+      batches.push(current);
+      current = [];
+      size = 0;
+    }
+    current.push(file);
+    size += file.size;
+  }
+  if (current.length > 0) batches.push(current);
+  return batches;
+}
+
 export async function uploadWithProgress<T>(
   path: string,
   parts: Array<[string, Blob | string]>,
