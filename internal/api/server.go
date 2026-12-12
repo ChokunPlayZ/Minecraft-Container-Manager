@@ -253,6 +253,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/servers/{id}/files/nbt", s.requirePermission("files.write", s.wrapJSON(s.handleWriteNBT)))
 	s.mux.HandleFunc("PUT /api/servers/{id}/files/content", s.requirePermission("files.write", s.wrapJSON(s.handleWriteFileContent)))
 	s.mux.HandleFunc("POST /api/servers/{id}/files/upload", s.requirePermission("files.write", s.wrapJSON(s.handleUploadFile)))
+	s.mux.HandleFunc("POST /api/servers/{id}/files/upload-chunk", s.requirePermission("files.write", s.wrapJSON(s.handleUploadChunk)))
 	s.mux.HandleFunc("POST /api/servers/{id}/files/archive", s.requirePermission("files.write", s.wrapJSON(s.handleArchiveFile)))
 	s.mux.HandleFunc("POST /api/servers/{id}/files/unzip", s.requirePermission("files.write", s.wrapJSON(s.handleUnzipFile)))
 	s.mux.HandleFunc("POST /api/servers/{id}/files/from_url", s.requirePermission("files.write", s.wrapJSON(s.handleDownloadFromURL)))

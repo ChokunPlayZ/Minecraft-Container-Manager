@@ -759,16 +759,36 @@ export const api = {
     const total = files.reduce((acc, f) => acc + f.size, 0);
     const entries: FileEntry[] = [];
     let done = 0;
-    for (const batch of batchFiles(files, UPLOAD_BATCH_BYTES)) {
+    const report = (bytes: number) => (loaded: number, partTotal: number) =>
+      onProgress?.(done + (partTotal > 0 ? (loaded / partTotal) * bytes : 0), total);
+    const small = files.filter((f) => f.size <= UPLOAD_BATCH_BYTES);
+    const large = files.filter((f) => f.size > UPLOAD_BATCH_BYTES);
+    for (const batch of batchFiles(small, UPLOAD_BATCH_BYTES)) {
       const batchBytes = batch.reduce((acc, f) => acc + f.size, 0);
       const result = await uploadWithProgress<FileEntry[]>(
         `/api/servers/${serverId}/files/upload${q}`,
         batch.map((file) => ['file', file] as [string, Blob]),
-        onProgress && ((loaded, batchTotal) => onProgress(done + (batchTotal > 0 ? (loaded / batchTotal) * batchBytes : 0), total)),
+        report(batchBytes),
       );
       if (Array.isArray(result)) entries.push(...result);
       done += batchBytes;
       onProgress?.(done, total);
+    }
+    // Files over the proxy body limit are sent in raw chunks and assembled server-side.
+    for (const file of large) {
+      const uploadId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+      for (let offset = 0; offset < file.size; offset += UPLOAD_BATCH_BYTES) {
+        const chunk = file.slice(offset, offset + UPLOAD_BATCH_BYTES);
+        const params = new URLSearchParams({ upload_id: uploadId, dir, name: file.name, offset: String(offset), total: String(file.size) });
+        const result = await uploadWithProgress<FileEntry | { received: number }>(
+          `/api/servers/${serverId}/files/upload-chunk?${params}`,
+          chunk,
+          report(chunk.size),
+        );
+        if (result && 'name' in result) entries.push(result);
+        done += chunk.size;
+        onProgress?.(done, total);
+      }
     }
     return entries;
   },
@@ -936,8 +956,8 @@ export interface InstallInput {
 
 // uploadWithProgress uploads a multipart body while reporting progress. The
 // endpoint must return the JSON type T on success.
-// Cloudflare rejects request bodies over 100 MB, so multi-file uploads are sent
-// in batches below that. A single larger file still goes alone in one request.
+// Cloudflare rejects request bodies over 100 MB, so uploads are sent in batches
+// below that, and larger files in chunks of the same size.
 const UPLOAD_BATCH_BYTES = 90 * 1024 * 1024;
 
 export function batchFiles<F extends { size: number }>(files: F[], limit: number): F[][] {
@@ -959,12 +979,17 @@ export function batchFiles<F extends { size: number }>(files: F[], limit: number
 
 export async function uploadWithProgress<T>(
   path: string,
-  parts: Array<[string, Blob | string]>,
+  parts: Array<[string, Blob | string]> | Blob,
   onProgress?: (loaded: number, total: number) => void,
 ): Promise<T> {
-  const body = new FormData();
-  for (const [key, value] of parts) {
-    body.append(key, value);
+  let body: FormData | Blob;
+  if (parts instanceof Blob) {
+    body = parts;
+  } else {
+    body = new FormData();
+    for (const [key, value] of parts) {
+      body.append(key, value);
+    }
   }
   if(isMock())return handleMockRequest<T>(path,{method:'POST',body}) as T;
   const token = await ensureCsrf();
