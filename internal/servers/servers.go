@@ -3,6 +3,7 @@ package servers
 
 import (
 	"archive/zip"
+	"bufio"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/docker/docker/errdefs"
@@ -1870,6 +1872,10 @@ func (s *Store) Export(ctx context.Context, id string, w io.Writer) error {
 // Copy creates a duplicate of an existing server with the specified configuration
 // and file inclusion/exclusion options.
 func (s *Store) Copy(ctx context.Context, id string, in CopyInput) (Server, error) {
+	// Held until the files are copied so the source cannot be restored,
+	// reinstalled or deleted underneath the copy.
+	unlockWorld := s.lockWorld(id, false)
+	defer unlockWorld()
 	src, err := s.Get(ctx, id)
 	if err != nil {
 		return Server{}, err
@@ -1896,26 +1902,6 @@ func (s *Store) Copy(ctx context.Context, id string, in CopyInput) (Server, erro
 		return Server{}, err
 	}
 
-	var port int
-	if in.HostPort > 0 {
-		if in.HostPort < 1 || in.HostPort > 65535 {
-			return Server{}, fmt.Errorf("host_port must be between 1 and 65535")
-		}
-		if err := s.ensurePortFree(ctx, "", in.HostPort, docker.PrimaryProtocol(src.ServerType)); err != nil {
-			return Server{}, err
-		}
-		port = in.HostPort
-	} else {
-		var err error
-		port, err = s.ports.Allocate(ctx)
-		if err != nil {
-			return Server{}, fmt.Errorf("allocate port: %w", err)
-		}
-	}
-
-	newID := uuid.NewString()
-	now := time.Now().UTC().Format(time.RFC3339)
-
 	javaVer := in.JavaVersion
 	if javaVer <= 0 {
 		javaVer = src.JavaVersion
@@ -1924,40 +1910,102 @@ func (s *Store) Copy(ctx context.Context, id string, in CopyInput) (Server, erro
 		}
 	}
 
-	// Persist server record in stopped state.
-	// ExtraPorts are not automatically copied to avoid port conflicts with the source container.
-	_, err = s.db.ExecContext(ctx,
-		`INSERT INTO servers (id, name, server_type, version, build, ram_mb, cpu_limit, memory_limit_mb, host_port, extra_ports, container_id, state, created_at, updated_at, java_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', '', ?, ?, ?, ?)`,
-		newID, in.Name, src.ServerType, src.Version, src.Build, ramMB, cpuLimit, memLimit, port, StateStopped, now, now, javaVer)
-	if err != nil {
-		return Server{}, fmt.Errorf("insert server: %w", err)
+	newID := uuid.NewString()
+	if err := s.insertCopy(ctx, newID, src, in.Name, in.HostPort, ramMB, cpuLimit, memLimit, javaVer); err != nil {
+		return Server{}, err
 	}
+	committed := false
+	defer func() {
+		if committed {
+			return
+		}
+		// Clean up even when the copy failed because the request was canceled.
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = os.RemoveAll(s.dataPath(newID))
+		_, _ = s.db.ExecContext(cleanupCtx, `DELETE FROM servers WHERE id = ?`, newID)
+	}()
 
 	if err := s.copyBackupSchedules(ctx, src.ID, newID); err != nil {
-		_, _ = s.db.ExecContext(ctx, `DELETE FROM servers WHERE id=?`, newID)
 		return Server{}, fmt.Errorf("copy backup schedules: %w", err)
 	}
-
-	srcDir := s.dataPath(src.ID)
-	dstDir := s.dataPath(newID)
-
-	if err := s.copyServerFiles(ctx, srcDir, dstDir, in); err != nil {
-		_ = os.RemoveAll(dstDir)
-		_, _ = s.db.ExecContext(ctx, `DELETE FROM servers WHERE id = ?`, newID)
+	if err := s.copyServerFiles(ctx, src.ID, newID, in); err != nil {
 		return Server{}, fmt.Errorf("copy server files: %w", err)
 	}
+	committed = true
 
 	return s.Get(ctx, newID)
 }
 
-func (s *Store) copyServerFiles(ctx context.Context, srcDir, dstDir string, in CopyInput) error {
-	fi, err := os.Stat(srcDir)
-	if err != nil || !fi.IsDir() {
-		return os.MkdirAll(dstDir, 0o755)
+// insertCopy reserves a host port and persists the copy's record as a stopped
+// server. ExtraPorts are not copied, to avoid conflicts with the source.
+func (s *Store) insertCopy(ctx context.Context, newID string, src Server, name string, hostPort, ramMB int, cpuLimit float64, memLimit, javaVer int) error {
+	s.portConfigMu.Lock()
+	defer s.portConfigMu.Unlock()
+
+	port := hostPort
+	if hostPort > 0 {
+		if hostPort > 65535 {
+			return fmt.Errorf("host_port must be between 1 and 65535")
+		}
+		if err := s.ensurePortFree(ctx, "", hostPort, docker.PrimaryProtocol(src.ServerType)); err != nil {
+			return err
+		}
+	} else {
+		var err error
+		port, err = s.ports.Allocate(ctx)
+		if err != nil {
+			return fmt.Errorf("allocate port: %w", err)
+		}
 	}
-	if err := os.MkdirAll(dstDir, 0o755); err != nil {
-		return err
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	for attempt := 0; ; attempt++ {
+		_, err := s.db.ExecContext(ctx,
+			`INSERT INTO servers (id, name, server_type, version, build, ram_mb, cpu_limit, memory_limit_mb, host_port, extra_ports, container_id, state, created_at, updated_at, java_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', '', ?, ?, ?, ?)`,
+			newID, name, src.ServerType, src.Version, src.Build, ramMB, cpuLimit, memLimit, port, StateStopped, now, now, javaVer)
+		if err == nil {
+			return nil
+		}
+		if !isPortReservationError(err) {
+			return fmt.Errorf("insert server: %w", err)
+		}
+		if hostPort > 0 {
+			return fmt.Errorf("%w: host port was reserved concurrently", ErrPortInUse)
+		}
+		if attempt == 19 {
+			return fmt.Errorf("%w: repeated reservation conflicts", ErrPortInUse)
+		}
+		port, err = s.ports.Allocate(ctx)
+		if err != nil {
+			return fmt.Errorf("allocate port: %w", err)
+		}
 	}
+}
+
+// serverDirFS lists a server directory through its root, so that a directory
+// swapped for a link during a walk cannot lead outside it. The nonblocking open
+// keeps a directory swapped for a FIFO from hanging the walk.
+type serverDirFS struct{ root *os.Root }
+
+func (f serverDirFS) Open(name string) (fs.File, error) {
+	return f.root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+}
+
+// copyServerFiles copies the directories and regular files of one server to
+// another. Server code controls the source, so links and special files are
+// skipped and every path is opened beneath its server's root.
+func (s *Store) copyServerFiles(ctx context.Context, srcID, dstID string, in CopyInput) error {
+	src, err := storage.OpenServer(s.dataDir, srcID)
+	if err != nil {
+		return fmt.Errorf("open source directory: %w", err)
+	}
+	defer src.Close()
+	dst, err := storage.OpenServer(s.dataDir, dstID)
+	if err != nil {
+		return fmt.Errorf("open destination directory: %w", err)
+	}
+	defer dst.Close()
 
 	includeWorld := in.IncludeWorld == nil || *in.IncludeWorld
 	includeConfig := in.IncludeConfig == nil || *in.IncludeConfig
@@ -1967,14 +2015,9 @@ func (s *Store) copyServerFiles(ctx context.Context, srcDir, dstDir string, in C
 	includeLogs := in.IncludeLogs != nil && *in.IncludeLogs
 	customExcludes := in.CustomExcludes
 
-	levelName := "world"
-	if props, err := readProps(filepath.Join(srcDir, "server.properties")); err == nil {
-		if ln := strings.TrimSpace(props["level-name"]); ln != "" {
-			levelName = ln
-		}
-	}
+	levelName := copyLevelName(src)
 
-	return filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
+	return fs.WalkDir(serverDirFS{src}, ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -1984,16 +2027,13 @@ func (s *Store) copyServerFiles(ctx context.Context, srcDir, dstDir string, in C
 		default:
 		}
 
-		rel, err := filepath.Rel(srcDir, path)
-		if err != nil {
-			return err
-		}
-		if rel == "." {
+		if name == "." {
 			return nil
 		}
+		rel := filepath.FromSlash(name)
 
-		// Always exclude socket files and ephemeral lock files
-		if d.Type()&fs.ModeSocket != 0 || d.Name() == "session.lock" || d.Name() == ".session.lock" {
+		// Copy only directories and regular files, never ephemeral lock files
+		if (!d.IsDir() && !d.Type().IsRegular()) || d.Name() == "session.lock" || d.Name() == ".session.lock" {
 			return nil
 		}
 
@@ -2014,7 +2054,7 @@ func (s *Store) copyServerFiles(ctx context.Context, srcDir, dstDir string, in C
 		}
 
 		// Check world exclusion
-		if !includeWorld && isWorldDirectory(srcDir, rel, levelName) {
+		if !includeWorld && isWorldDirectory(src, rel, levelName) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
@@ -2053,38 +2093,54 @@ func (s *Store) copyServerFiles(ctx context.Context, srcDir, dstDir string, in C
 			return nil
 		}
 
-		targetPath := filepath.Join(dstDir, rel)
 		if d.IsDir() {
-			return os.MkdirAll(targetPath, 0o755)
+			return dst.MkdirAll(rel, 0o755)
 		}
-
-		if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
-			return err
-		}
-
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-
-		srcFile, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		defer srcFile.Close()
-
-		dstFile, err := os.OpenFile(targetPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, info.Mode().Perm())
-		if err != nil {
-			return err
-		}
-		defer dstFile.Close()
-
-		if _, err := io.Copy(dstFile, srcFile); err != nil {
-			return err
-		}
-
-		return dstFile.Close()
+		return copyServerFile(ctx, src, dst, name)
 	})
+}
+
+func copyServerFile(ctx context.Context, src, dst *os.Root, name string) error {
+	in, err := storage.OpenRegular(src, name)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", name, err)
+	}
+	defer in.Close()
+	info, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	if err := dst.MkdirAll(filepath.Dir(filepath.FromSlash(name)), 0o755); err != nil {
+		return err
+	}
+	out, err := dst.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, info.Mode().Perm())
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	if _, err := storage.Copy(ctx, out, in, math.MaxInt64); err != nil {
+		return fmt.Errorf("copy %s: %w", name, err)
+	}
+	return out.Close()
+}
+
+// copyLevelName reads level-name from server.properties, ignoring a missing or
+// unsafe file in favor of the default.
+func copyLevelName(root *os.Root) string {
+	f, err := storage.OpenRegular(root, "server.properties")
+	if err != nil {
+		return "world"
+	}
+	defer f.Close()
+	levelName := "world"
+	scanner := bufio.NewScanner(io.LimitReader(f, maxEditBytes))
+	for scanner.Scan() {
+		key, value, found := strings.Cut(scanner.Text(), "=")
+		if value = strings.TrimSpace(value); found && strings.TrimSpace(key) == "level-name" && value != "" {
+			levelName = value
+		}
+	}
+	return levelName
 }
 
 func getFirstPathSegment(rel string) string {
@@ -2095,7 +2151,7 @@ func getFirstPathSegment(rel string) string {
 	return slash
 }
 
-func isWorldDirectory(srcDir, rel, levelName string) bool {
+func isWorldDirectory(root *os.Root, rel, levelName string) bool {
 	first := getFirstPathSegment(rel)
 	lowerFirst := strings.ToLower(first)
 
@@ -2108,7 +2164,7 @@ func isWorldDirectory(srcDir, rel, levelName string) bool {
 	}
 
 	// Check if the top-level directory contains a level.dat
-	if _, err := os.Stat(filepath.Join(srcDir, first, "level.dat")); err == nil {
+	if _, err := root.Stat(filepath.Join(first, "level.dat")); err == nil {
 		return true
 	}
 
