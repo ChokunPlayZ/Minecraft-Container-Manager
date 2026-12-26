@@ -1,5 +1,5 @@
 import { adminUser, renderWithAdmin as render, renderWithUser } from '../src/test/auth';
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, ApiError, FileConflictError } from '../src/api/client';
@@ -471,5 +471,81 @@ describe('FileManager save conflicts', () => {
     expect(screen.getByText('Comparison page 2 of 2')).toBeInTheDocument();
     expect(screen.getByText('Setting 300')).toBeInTheDocument();
     expect(screen.queryByText('Setting 200')).not.toBeInTheDocument();
+  });
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+const folder = (name: string) => ({ name, is_directory: true, size_bytes: 0, modified_at: entry.modified_at });
+const file = (name: string) => ({ ...entry, name });
+
+describe('FileManager late responses', () => {
+  const listings = () => {
+    const world = deferred<{ path: string; entries: typeof entry[] }>();
+    vi.mocked(api.listFiles).mockImplementation((_id, path) => {
+      if (path === 'world') return world.promise;
+      if (path === 'plugins') return Promise.resolve({ path, entries: [file('plugin.yml')] });
+      return Promise.resolve({ path: '', entries: [folder('world'), folder('plugins')] });
+    });
+    return world;
+  };
+
+  it('keeps the current folder when an earlier folder answers late', async () => {
+    const world = listings();
+    const user = userEvent.setup();
+    render(<FileManager server={server} />);
+    await user.click(await screen.findByRole('button', { name: 'world' }));
+    expect(screen.queryByRole('button', { name: 'plugins' })).not.toBeInTheDocument();
+    expect(screen.queryByText('Empty folder')).not.toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Loading folder');
+    await user.click(screen.getByRole('button', { name: 'server root' }));
+    await user.click(await screen.findByRole('button', { name: 'plugins' }));
+    await screen.findByRole('button', { name: 'plugin.yml' });
+    await act(async () => world.resolve({ path: 'world', entries: [file('level.dat')] }));
+    expect(screen.getByRole('button', { name: 'plugin.yml' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'level.dat' })).not.toBeInTheDocument();
+  });
+
+  it('ignores an error from a folder that was left', async () => {
+    const world = listings();
+    const user = userEvent.setup();
+    render(<FileManager server={server} />);
+    await user.click(await screen.findByRole('button', { name: 'world' }));
+    await user.click(screen.getByRole('button', { name: 'server root' }));
+    await screen.findByRole('button', { name: 'plugins' });
+    await act(async () => world.reject(new ApiError(500, 'internal', 'world is locked')));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('keeps entries on screen while refreshing the same folder', async () => {
+    const user = userEvent.setup();
+    render(<FileManager server={server} />);
+    await screen.findByRole('button', { name: 'config.yml' });
+    vi.mocked(api.listFiles).mockReturnValue(new Promise(() => {}));
+    await user.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(screen.getByRole('button', { name: 'config.yml' })).toBeInTheDocument();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  it('does not reload the old folder when a save finishes after leaving it', async () => {
+    vi.mocked(api.listFiles).mockImplementation((_id, path) => Promise.resolve(path === 'plugins'
+      ? { path, entries: [file('plugin.yml')] }
+      : { path: '', entries: [entry, folder('plugins')] }));
+    const save = deferred<FileContent>();
+    vi.spyOn(api, 'writeFileContent').mockReturnValue(save.promise);
+    const user = userEvent.setup();
+    render(<FileManager server={server} />);
+    await user.click(await screen.findByRole('button', { name: 'config.yml' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await user.click(screen.getByRole('button', { name: 'plugins' }));
+    await screen.findByRole('button', { name: 'plugin.yml' });
+    await act(async () => save.resolve(snapshot('saved', 'next')));
+    expect(screen.getByRole('button', { name: 'plugin.yml' })).toBeInTheDocument();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
   });
 });
