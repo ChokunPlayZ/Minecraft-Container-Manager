@@ -17,6 +17,7 @@ import (
 	"github.com/docker/docker/errdefs"
 	"github.com/google/uuid"
 	"github.com/mcm-panel/mcm/internal/nbt"
+	"github.com/mcm-panel/mcm/internal/storage"
 )
 
 var (
@@ -84,7 +85,9 @@ func readNBTBytes(root *os.Root, rel string) ([]byte, fs.FileInfo, error) {
 	if info.Size() > nbt.MaxBytes {
 		return nil, nil, ErrReadTooLarge
 	}
-	f, err := root.Open(rel)
+	// The file may have been swapped since Lstat; do not block on a FIFO while
+	// holding the edit lock.
+	f, err := storage.OpenContainedRegular(root, rel)
 	if err != nil {
 		return nil, nil, err
 	}

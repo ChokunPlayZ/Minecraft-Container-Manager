@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/docker/docker/errdefs"
@@ -920,7 +919,7 @@ func (s *Store) readServerDir(id, name string) ([]fs.DirEntry, error) {
 		return nil, err
 	}
 	defer root.Close()
-	return fs.ReadDir(serverDirFS{root}, name)
+	return fs.ReadDir(storage.DirFS(root), name)
 }
 
 // pendingInitialState detects whether a server is currently running or about to run
@@ -1841,7 +1840,7 @@ func (s *Store) Export(ctx context.Context, id string, w io.Writer) error {
 	}
 	// Server code controls the directory and may swap entries during the walk,
 	// so list and open everything beneath the server root.
-	err = fs.WalkDir(serverDirFS{root}, ".", func(name string, d fs.DirEntry, err error) error {
+	err = fs.WalkDir(storage.DirFS(root), ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -2015,15 +2014,6 @@ func (s *Store) insertCopy(ctx context.Context, newID string, src Server, name s
 	}
 }
 
-// serverDirFS lists a server directory through its root, so that a directory
-// swapped for a link during a walk cannot lead outside it. The nonblocking open
-// keeps a directory swapped for a FIFO from hanging the walk.
-type serverDirFS struct{ root *os.Root }
-
-func (f serverDirFS) Open(name string) (fs.File, error) {
-	return f.root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-}
-
 // copyServerFiles copies the directories and regular files of one server to
 // another. Server code controls the source, so links and special files are
 // skipped and every path is opened beneath its server's root.
@@ -2049,7 +2039,7 @@ func (s *Store) copyServerFiles(ctx context.Context, srcID, dstID string, in Cop
 
 	levelName := copyLevelName(src)
 
-	return fs.WalkDir(serverDirFS{src}, ".", func(name string, d fs.DirEntry, err error) error {
+	return fs.WalkDir(storage.DirFS(src), ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}

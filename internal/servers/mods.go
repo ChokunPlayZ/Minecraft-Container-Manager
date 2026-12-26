@@ -158,7 +158,7 @@ func readModDir(dir string) ([]fs.DirEntry, error) {
 	if err = storage.Check(root, name); err != nil {
 		return nil, err
 	}
-	return fs.ReadDir(serverDirFS{root}, name)
+	return fs.ReadDir(storage.DirFS(root), name)
 }
 
 func saveModsMeta(dir string, m map[string]ModDownloadMeta) error {
@@ -756,7 +756,7 @@ func (s *Store) SanitizeClientMods(ctx context.Context, serverID string) ([]stri
 	} else if err != nil {
 		return nil, err
 	}
-	entries, err := fs.ReadDir(serverDirFS{root}, "mods")
+	entries, err := fs.ReadDir(storage.DirFS(root), "mods")
 	if os.IsNotExist(err) {
 		return nil, nil
 	}

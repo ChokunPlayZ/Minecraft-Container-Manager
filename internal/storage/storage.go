@@ -215,3 +215,11 @@ func OpenContainedRegular(root *os.Root, name string) (*os.File, error) {
 	}
 	return f, nil
 }
+
+// DirFS lists a directory tree through root, for fs.WalkDir and fs.ReadDir.
+// Unlike root.FS, a directory swapped for a FIFO fails instead of blocking.
+func DirFS(root *os.Root) fs.FS { return dirFS{root} }
+
+type dirFS struct{ root *os.Root }
+
+func (f dirFS) Open(name string) (fs.File, error) { return openNonblockingLinks(f.root, name) }
