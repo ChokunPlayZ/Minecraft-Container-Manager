@@ -16,8 +16,11 @@ import {
 import { api, ApiError } from '../api/client';
 import {
   findInstalledHangarProject,
+  getHangarDownload,
+  getHangarPlatform,
   getHangarVersions,
   HANGAR_CATEGORIES,
+  HANGAR_PLATFORM_LABELS,
   HANGAR_SORT_OPTIONS,
   isHangarProjectInstalled,
   isHangarVersionInstalled,
@@ -66,6 +69,7 @@ export function HangarBrowser({
   onModInstalled,
   onModDeleted,
 }: HangarBrowserProps) {
+  const platform = getHangarPlatform(server.server_type);
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('all');
   const [sort, setSort] = useState<'-downloads' | '-stars' | '-views' | '-updated' | '-newest'>('-downloads');
@@ -119,7 +123,7 @@ export function HangarBrowser({
             query,
             category,
             sort,
-            platform: 'PAPER',
+            platform,
             limit: 20,
             offset: currentOffset,
           },
@@ -143,7 +147,7 @@ export function HangarBrowser({
         setLoadingMore(false);
       }
     },
-    [query, category, sort],
+    [query, category, sort, platform],
   );
 
   useEffect(() => {
@@ -350,13 +354,6 @@ export function HangarBrowser({
     }
   }
 
-  function hangarDownload(version: HangarVersion) {
-    const platform = server.server_type === 'waterfall' || server.server_type === 'bungeecord' ? 'WATERFALL' : 'PAPER';
-    const gameVersions = version.platformDependencies?.[platform];
-    if (server.version && gameVersions?.length && !gameVersions.includes(server.version)) return undefined;
-    return version.downloads?.[platform];
-  }
-
   async function handleOneClickInstall(project: HangarProject) {
     setInstallingId(project.namespace.slug);
     setError(null);
@@ -365,7 +362,7 @@ export function HangarBrowser({
       const installed = findInstalledHangarProject(project, installedMods);
       const preferred = installedChannel(installed, []);
       const matches = (version: HangarVersion, channel: string) =>
-        buildChannel(version) === channel && Boolean(hangarDownload(version)?.downloadUrl);
+        buildChannel(version) === channel && Boolean(getHangarDownload(version, server)?.downloadUrl);
       const vers = await getHangarVersions(project.namespace.slug, {
         allPages: true,
         stopWhen: !installed || installed.release_type ? (version) => matches(version, preferred) : undefined,
@@ -383,7 +380,7 @@ export function HangarBrowser({
       }
 
       const build = { releaseType: buildChannel(latest), versionId: latest.name };
-      const download = hangarDownload(latest);
+      const download = getHangarDownload(latest, server);
       if (!download?.downloadUrl || !download?.fileInfo?.name) {
         throw new Error('No direct download jar available for this release.');
       }
@@ -423,7 +420,7 @@ export function HangarBrowser({
   }
 
   async function handleInstallVersion(version: HangarVersion, projectTitle: string) {
-    const download = hangarDownload(version);
+    const download = getHangarDownload(version, server);
     if (!download?.downloadUrl || !download?.fileInfo?.name) {
       setNotification({ type: 'error', text: 'No download URL available for this version.' });
       return;
@@ -806,9 +803,9 @@ export function HangarBrowser({
                   const switching = Boolean(selectedInstalled && currentChannel !== channel);
                   const locked = switching && !canSwitchModChannel(currentChannel, channel);
 
-                  const download = hangarDownload(ver);
+                  const download = getHangarDownload(ver, server);
                   const filename = download?.fileInfo?.name;
-                  const isInstalled = isHangarVersionInstalled(ver, installedMods);
+                  const isInstalled = isHangarVersionInstalled(ver, installedMods, platform);
                   const isInstallingThis = installingId === ver.name;
 
                   return (
@@ -835,8 +832,8 @@ export function HangarBrowser({
                           {download?.fileInfo?.sizeBytes && (
                             <> · {formatFileSize(download.fileInfo.sizeBytes)}</>
                           )}
-                          {ver.platformDependencies?.PAPER && (
-                            <> · Paper {ver.platformDependencies.PAPER.join(', ')}</>
+                          {ver.platformDependencies?.[platform] && (
+                            <> · {HANGAR_PLATFORM_LABELS[platform]} {ver.platformDependencies[platform].join(', ')}</>
                           )}
                         </p>
                       </div>

@@ -1,10 +1,13 @@
 import { rememberArtifactHashes } from './artifact-hashes';
 import type {
+  HangarPlatformDownload,
   HangarProject,
   HangarSearchResult,
   HangarVersion,
   HangarVersionsResult,
   Mod,
+  Server,
+  ServerType,
 } from './types';
 import { extractModId } from './modrinth';
 import { rateLimitedFetchJson } from './rate-limited-fetch';
@@ -35,6 +38,42 @@ export const HANGAR_SORT_OPTIONS: {
   { id: '-updated', label: 'Recently Updated' },
   { id: '-newest', label: 'Newest' },
 ];
+
+export type HangarPlatform = 'PAPER' | 'VELOCITY' | 'WATERFALL';
+
+export const HANGAR_PLATFORM_LABELS: Record<HangarPlatform, string> = {
+  PAPER: 'Paper',
+  VELOCITY: 'Velocity',
+  WATERFALL: 'Waterfall',
+};
+
+/** The Hangar platform whose jars a server can load. BungeeCord runs Waterfall plugins. */
+export function getHangarPlatform(serverType: ServerType): HangarPlatform {
+  if (serverType === 'velocity') return 'VELOCITY';
+  if (serverType === 'waterfall' || serverType === 'bungeecord') return 'WATERFALL';
+  return 'PAPER';
+}
+
+function supportsVersion(platform: HangarPlatform, supported: string[] | undefined, serverVersion?: string): boolean {
+  const wanted = serverVersion?.trim();
+  if (!wanted || !supported?.length) return true;
+  if (platform === 'PAPER') return supported.includes(wanted);
+  // A proxy has its own version numbers: Velocity reports "3.4.0-SNAPSHOT" where Hangar
+  // lists "3.4", and BungeeCord reports "latest", which there is nothing to compare with.
+  const numbered = /^(\d+\.\d+)(\.\d+)?/.exec(wanted);
+  if (!numbered) return true;
+  return supported.includes(numbered[0]) || supported.includes(numbered[1]);
+}
+
+/** The download of a release for this server, or undefined when it has no compatible one. */
+export function getHangarDownload(
+  version: HangarVersion,
+  server: Pick<Server, 'server_type' | 'version'>,
+): HangarPlatformDownload | undefined {
+  const platform = getHangarPlatform(server.server_type);
+  if (!supportsVersion(platform, version.platformDependencies?.[platform], server.version)) return undefined;
+  return version.downloads?.[platform];
+}
 
 export interface HangarSearchParams {
   query?: string;
@@ -221,8 +260,9 @@ export function isHangarProjectInstalled(
 export function isHangarVersionInstalled(
   version: HangarVersion,
   installedMods: Mod[],
+  platform: HangarPlatform = 'PAPER',
 ): boolean {
-  const download = version.downloads?.PAPER || Object.values(version.downloads || {})[0];
+  const download = version.downloads?.[platform];
   const filename = download?.fileInfo?.name?.toLowerCase();
   if (!filename) return false;
 

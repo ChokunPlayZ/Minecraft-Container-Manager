@@ -4,9 +4,9 @@ import {
   getProjectVersions,
   getServerLoaders,
 } from './modrinth';
-import { getHangarVersions } from './hangar';
+import { getHangarDownload, getHangarPlatform, getHangarVersions } from './hangar';
 import { getSpigetDownloadUrl, getSpigetVersions } from './spiget';
-import { getCurseForgeFiles } from './curseforge';
+import { getCurseForgeFiles, getCurseForgeLoaderType } from './curseforge';
 
 export interface AvailableModJar {
   hashes?: Record<string, string>;
@@ -111,9 +111,10 @@ export async function fetchModAvailableJars(
     const slug = updateInfo?.projectSlug || mod.project_slug || mod.project_id || mod.name;
     try {
       const vers = await getHangarVersions(slug, { limit: 25 }, signal);
+      const platform = getHangarPlatform(server.server_type);
       const jars: AvailableModJar[] = [];
       for (const ver of vers) {
-        const dl = ver.downloads.PAPER;
+        const dl = getHangarDownload(ver, server);
         if (dl && dl.downloadUrl && dl.fileInfo) {
           const isCurrent =
             dl.fileInfo.name.toLowerCase() === mod.file.toLowerCase() ||
@@ -127,8 +128,8 @@ export async function fetchModAvailableJars(
             downloadUrl: dl.downloadUrl,
             sizeBytes: dl.fileInfo.sizeBytes,
             releaseType: normalizeModChannel(ver.channel?.name),
-            gameVersions: ver.platformDependencies?.PAPER,
-            loaders: ['paper'],
+            gameVersions: ver.platformDependencies?.[platform],
+            loaders: [platform.toLowerCase()],
             datePublished: ver.createdAt,
             isCurrent,
           });
@@ -177,7 +178,7 @@ export async function fetchModAvailableJars(
       try {
         const files = await getCurseForgeFiles(
           modId,
-          { gameVersion: serverVersion },
+          { gameVersion: serverVersion, modLoaderType: getCurseForgeLoaderType(server.server_type) },
           signal,
         );
         return files
