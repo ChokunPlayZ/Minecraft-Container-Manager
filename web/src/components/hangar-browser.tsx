@@ -111,6 +111,7 @@ export function HangarBrowser({
       const currentOffset = resetOffset ? 0 : offsetRef.current;
       if (resetOffset) {
         setLoading(true);
+        setLoadingMore(false);
         setError(null);
         offsetRef.current = 0;
       } else {
@@ -130,6 +131,7 @@ export function HangarBrowser({
           controller.signal,
         );
 
+        if (controller.signal.aborted) return;
         if (resetOffset) {
           setResults(data.result);
           offsetRef.current = data.result.length;
@@ -139,12 +141,15 @@ export function HangarBrowser({
         }
         setTotalCount(data.pagination.count);
       } catch (err: unknown) {
-        if (err instanceof Error && err.name === 'AbortError') return;
+        if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) return;
         setError(err instanceof Error ? err.message : 'Failed to search Hangar');
       } finally {
-        isFetchingRef.current = false;
-        setLoading(false);
-        setLoadingMore(false);
+        // A newer search owns the loading state once it has replaced this one.
+        if (abortControllerRef.current === controller) {
+          isFetchingRef.current = false;
+          setLoading(false);
+          setLoadingMore(false);
+        }
       }
     },
     [query, category, sort, platform],

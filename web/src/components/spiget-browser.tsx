@@ -105,6 +105,7 @@ export function SpigetBrowser({
       const targetPage = resetPage ? 1 : pageRef.current + 1;
       if (resetPage) {
         setLoading(true);
+        setLoadingMore(false);
         setError(null);
         pageRef.current = 1;
       } else {
@@ -122,15 +123,19 @@ export function SpigetBrowser({
           controller.signal,
         );
 
+        if (controller.signal.aborted) return;
         setResults((prev) => (resetPage ? data : [...prev, ...data]));
         pageRef.current = targetPage;
         setHasMore(data.length === PAGE_SIZE);
       } catch (err: unknown) {
-        if (err instanceof Error && err.name === 'AbortError') return;
+        if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) return;
         setError(err instanceof Error ? err.message : 'Failed to search SpigotMC resources');
       } finally {
-        setLoading(false);
-        setLoadingMore(false);
+        // A newer search owns the loading state once it has replaced this one.
+        if (abortControllerRef.current === controller) {
+          setLoading(false);
+          setLoadingMore(false);
+        }
       }
     },
     [query, sort],
