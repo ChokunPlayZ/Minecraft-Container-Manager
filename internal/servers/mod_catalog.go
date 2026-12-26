@@ -245,6 +245,37 @@ func modrinthUpdatesForChannels(ctx context.Context, px *proxy.Service, mods []M
 	return results, problems
 }
 
+func hangarPlatformForType(serverType string) string {
+	switch serverType {
+	case "velocity":
+		return "VELOCITY"
+	case "waterfall", "bungeecord":
+		return "WATERFALL"
+	default:
+		return "PAPER"
+	}
+}
+
+var proxyVersionPattern = regexp.MustCompile(`^(\d+\.\d+)(\.\d+)?`)
+
+// hangarSupportsVersion mirrors supportsVersion in web/src/api/hangar.ts.
+func hangarSupportsVersion(platform string, supported []string, serverVersion string) bool {
+	wanted := strings.TrimSpace(serverVersion)
+	if wanted == "" || len(supported) == 0 {
+		return true
+	}
+	if platform == "PAPER" {
+		return slices.Contains(supported, wanted)
+	}
+	// A proxy has its own version numbers: Velocity reports "3.4.0-SNAPSHOT" where Hangar
+	// lists "3.4", and BungeeCord reports "latest", which there is nothing to compare with.
+	numbered := proxyVersionPattern.FindStringSubmatch(wanted)
+	if numbered == nil {
+		return true
+	}
+	return slices.Contains(supported, numbered[0]) || slices.Contains(supported, numbered[1])
+}
+
 func fetchModCatalog(ctx context.Context, px *proxy.Service, mod Mod, platform, gameVersion, cfKey string, force, listAll bool) (modCatalog, error) {
 	catalog := modCatalog{Provider: mod.Provider, ProjectID: mod.ProjectID, ProjectSlug: mod.ProjectSlug}
 	get := func(target string, headers http.Header, out any) error {
@@ -312,10 +343,7 @@ func fetchModCatalog(ctx context.Context, px *proxy.Service, mod Mod, platform, 
 		if catalog.ProjectSlug == "" {
 			break
 		}
-		hangarPlatform := "PAPER"
-		if platform == "waterfall" || platform == "bungeecord" {
-			hangarPlatform = "WATERFALL"
-		}
+		hangarPlatform := hangarPlatformForType(platform)
 		for offset := 0; ; {
 			target := fmt.Sprintf("https://hangar.papermc.io/api/v1/projects/%s/versions?limit=25", url.PathEscape(catalog.ProjectSlug))
 			if offset > 0 {
@@ -331,7 +359,7 @@ func fetchModCatalog(ctx context.Context, px *proxy.Service, mod Mod, platform, 
 			for _, v := range page.Result {
 				dl := v.Downloads[hangarPlatform]
 				supported := v.PlatformDependencies[hangarPlatform]
-				if dl.FileInfo == nil || (gameVersion != "" && len(supported) > 0 && !slices.Contains(supported, gameVersion)) {
+				if dl.FileInfo == nil || !hangarSupportsVersion(hangarPlatform, supported, gameVersion) {
 					continue
 				}
 				catalog.Builds = append(catalog.Builds, modCatalogBuild{AvailableModJar: AvailableModJar{

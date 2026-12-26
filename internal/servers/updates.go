@@ -155,6 +155,8 @@ func serverLoadersForType(serverType string) []string {
 		return []string{"sponge"}
 	case "ketting", "mohist", "youer":
 		return []string{"forge", "neoforge", "paper", "spigot", "bukkit"}
+	case "velocity":
+		return []string{"velocity"}
 	case "waterfall", "bungeecord":
 		return []string{"bungeecord", "waterfall"}
 	case "limbo", "nanolimbo":
