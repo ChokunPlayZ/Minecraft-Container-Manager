@@ -215,7 +215,8 @@ func (s *Server) handleBatchUpdateMods(w http.ResponseWriter, r *http.Request) {
 
 // handleGetModVersions returns available releases/jars for a specific mod.
 func (s *Server) handleGetModVersions(w http.ResponseWriter, r *http.Request) {
-	jars, err := s.servers.GetModAvailableJars(r.Context(), r.PathValue("id"), r.PathValue("name"))
+	targetVersion := r.URL.Query().Get("target_version")
+	jars, err := s.servers.GetModAvailableJars(r.Context(), r.PathValue("id"), r.PathValue("name"), targetVersion)
 	if err != nil {
 		s.writeModErr(w, err)
 		return

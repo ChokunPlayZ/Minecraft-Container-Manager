@@ -834,7 +834,7 @@ server if it is running and starts it again after the archive is created.
 | `POST` | `/api/servers/:id/mods/updates/check` | Check for updates across Modrinth and CurseForge catalogs. |
 | `GET` | `/api/servers/:id/mods/upgrade-check` | Check mod compatibility for upgrading the server's Minecraft version. |
 | `POST` | `/api/servers/:id/mods/upgrade-apply` | Apply version upgrade across mods and server platform. |
-| `GET` | `/api/servers/:id/mods/:name/versions` | Fetch all available versions and jar files for a specific mod. |
+| `GET` | `/api/servers/:id/mods/:name/versions` | Fetch all available versions and jar files for a specific mod. Optional `target_version` lists builds for that Minecraft version instead of the server's current one. |
 | `POST` | `/api/servers/:id/mods/:name/update` | Update a specific mod jar to a target version. |
 | `POST` | `/api/servers/:id/mods/sanitize-client-only` | Scan and remove client-only mods from the server. |
 

@@ -538,9 +538,10 @@ export const api = {
       },
     ),
 
-  getModAvailableVersions: (serverId: string, modName: string) => {
+  getModAvailableVersions: (serverId: string, modName: string, targetVersion?: string) => {
+    const query = targetVersion ? `?${new URLSearchParams({ target_version: targetVersion })}` : '';
     return request<AvailableModJar[]>(
-      `/api/servers/${serverId}/mods/${encodeURIComponent(modName)}/versions`,
+      `/api/servers/${serverId}/mods/${encodeURIComponent(modName)}/versions${query}`,
     );
   },
 

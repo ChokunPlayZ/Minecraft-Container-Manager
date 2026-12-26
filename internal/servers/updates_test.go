@@ -188,7 +188,7 @@ func TestGetModAvailableJars(t *testing.T) {
 	px.SetClient(mockClient)
 	st.SetProxy(px)
 
-	jars, err := st.GetModAvailableJars(ctx, serverID, "LuckPerms-Bukkit-5.4.102")
+	jars, err := st.GetModAvailableJars(ctx, serverID, "LuckPerms-Bukkit-5.4.102", "")
 	if err != nil {
 		t.Fatalf("GetModAvailableJars: %v", err)
 	}

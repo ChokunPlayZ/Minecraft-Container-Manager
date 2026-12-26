@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
 import { sortServerBuilds, sortServerVersions } from '../lib/server-releases';
+import { usePermissions } from '../lib/auth';
 import type {
   Server,
   Mod,
@@ -38,8 +39,15 @@ import { ModJarPickerDialog } from './mod-jar-picker-dialog';
 interface VersionUpdateHelperProps {
   server: Server;
   installedMods: Mod[];
-  onRefreshInstalled?: () => void;
+  /** Resolves to the reloaded mod list, or nothing when it could not be loaded. */
+  onRefreshInstalled?: () => void | Promise<Mod[] | void>;
   onNavigateToSettings?: () => void;
+}
+
+// A report only describes the server, versions and jars it was checked against.
+function reportScopeFor(server: Server, currentVersion: string | undefined, targetVersion: string, mods: Mod[]) {
+  const artifacts = JSON.stringify(mods.map((m) => [m.file, m.sha1, m.enabled]).sort());
+  return JSON.stringify([server.id, server.server_type, currentVersion, targetVersion, artifacts]);
 }
 
 export function VersionUpdateHelper({
@@ -49,6 +57,15 @@ export function VersionUpdateHelper({
   onNavigateToSettings,
 }: VersionUpdateHelperProps) {
   const { confirm, dialog } = useModal();
+  const can = usePermissions();
+  const canBackup = can('backups.create', server.id);
+  const canManageMods = can('mods.manage', server.id);
+  const canRebuild = can('servers.rebuild', server.id);
+
+  // The parent's server record can lag behind an upgrade made here.
+  const [upgraded, setUpgraded] = useState<{ serverId: string; from: string | undefined; to: string } | null>(null);
+  const currentVersion = upgraded?.serverId === server.id && upgraded.from === server.version ? upgraded.to : server.version;
+  const listedServerRef = useRef(server.id);
 
   // Versions and Target
   const [availableVersions, setAvailableVersions] = useState<VersionMeta[]>([]);
@@ -100,6 +117,8 @@ export function VersionUpdateHelper({
   // Load available server jar versions on mount
   useEffect(() => {
     let cancelled = false;
+    const sameServer = listedServerRef.current === server.id;
+    listedServerRef.current = server.id;
     setLoadingVersions(true);
     api
       .jarVersions(server.server_type)
@@ -107,7 +126,10 @@ export function VersionUpdateHelper({
         if (cancelled) return;
         const sorted = sortServerVersions(versions);
         setAvailableVersions(sorted);
-        setTargetVersion(sorted[0]?.name ?? server.version ?? '');
+        // Keep the chosen target when the server's own version changes.
+        setTargetVersion((chosen) =>
+          sameServer && sorted.some((v) => v.name === chosen) ? chosen : sorted[0]?.name ?? server.version ?? '',
+        );
       })
       .catch(() => {
         // Jar versions fetch failed; fallback to current version
@@ -122,18 +144,35 @@ export function VersionUpdateHelper({
     return () => {
       cancelled = true;
     };
-  }, [server.server_type, server.version]);
+  }, [server.id, server.server_type, server.version]);
 
   const effectiveTargetVersion = isCustom ? customVersion.trim() : targetVersion.trim();
 
-  const artifactScope=JSON.stringify(installedMods.map(m=>[m.file,m.sha1,m.enabled]).sort());
-  const reportScope=JSON.stringify([server.id,server.server_type,server.version,effectiveTargetVersion,artifactScope]);
-  const report=scanResult?.scope===reportScope&&scanResult.report.target_version===effectiveTargetVersion&&scanResult.report.server_type===server.server_type&&scanResult.report.current_version===server.version?scanResult.report:null;
+  const reportScope = reportScopeFor(server, currentVersion, effectiveTargetVersion, installedMods);
+  const report =
+    scanResult?.scope === reportScope &&
+    scanResult.report.target_version === effectiveTargetVersion &&
+    scanResult.report.server_type === server.server_type &&
+    scanResult.report.current_version === currentVersion
+      ? scanResult.report
+      : null;
   useEffect(()=>{setPickerMod(null);},[reportScope]);
+
+  // Re-check after this component changed mods or software. The report is stored
+  // against the reloaded mod list so it stays visible once that list arrives.
+  async function refreshReport(version: string, serverVersion: string | undefined) {
+    const mods = (await onRefreshInstalled?.()) || installedMods;
+    try {
+      const fresh = await api.checkVersionUpgradeCompatibility(server.id, version, true);
+      setReport({ report: fresh, scope: reportScopeFor(server, serverVersion, version, mods) });
+    } catch {
+      // The completed update still stands; the report returns on the next check.
+    }
+  }
 
   // Scan compatibility for effective target version
   const scanCompatibility = useCallback(
-    async (force = false) => {
+    async (force = false, reloadMods = false) => {
       const v = effectiveTargetVersion;
       if (!v) return;
 
@@ -165,13 +204,14 @@ export function VersionUpdateHelper({
       timersRef.current = [t1, t2, t3];
 
       try {
+        const mods = (reloadMods && (await onRefreshInstalled?.())) || installedMods;
         const res = await api.checkVersionUpgradeCompatibility(server.id, v, force);
         timersRef.current.forEach((t) => clearTimeout(t));
         timersRef.current = [];
         setScanProgress(100);
         setScanStage('Compatibility check complete!');
         await new Promise((resolve) => setTimeout(resolve, 150));
-        setReport({report:res,scope:reportScope});
+        setReport({ report: res, scope: reportScopeFor(server, currentVersion, v, mods) });
       } catch (err) {
         timersRef.current.forEach((t) => clearTimeout(t));
         timersRef.current = [];
@@ -180,7 +220,7 @@ export function VersionUpdateHelper({
         setScanning(false);
       }
     },
-    [effectiveTargetVersion, server.id, reportScope],
+    [effectiveTargetVersion, server, currentVersion, installedMods, onRefreshInstalled],
   );
 
   // Create pre-upgrade server backup
@@ -244,19 +284,8 @@ export function VersionUpdateHelper({
       });
       await new Promise((resolve) => setTimeout(resolve, 400));
 
-      onRefreshInstalled?.();
-
       // Silently refresh the report without triggering the jarring full-screen scan
-      try {
-        const freshReport = await api.checkVersionUpgradeCompatibility(
-          server.id,
-          effectiveTargetVersion,
-          true,
-        );
-        setReport({report:freshReport,scope:reportScope});
-      } catch {
-        // Fallback: report will refresh on next manual check
-      }
+      await refreshReport(effectiveTargetVersion, currentVersion);
 
       if (res.failed > 0) {
         setError(
@@ -328,19 +357,14 @@ export function VersionUpdateHelper({
       const builds = await api.jarBuilds(server.server_type, v);
       const latestBuild = sortServerBuilds(builds)[0]?.build ?? '';
       await api.installServer(server.id, { version: v, build: latestBuild });
+      setUpgraded({ serverId: server.id, from: server.version, to: v });
 
       setServerUpgradeSuccess(
         `Server and mods successfully upgraded to ${server.server_type} ${v}${
           latestBuild ? ` (build ${latestBuild})` : ''
         }! Restart the server to run the new version.`,
       );
-      onRefreshInstalled?.();
-
-      // Silently refresh compatibility report
-      try {
-        const freshReport = await api.checkVersionUpgradeCompatibility(server.id, v, true);
-        setReport({report:freshReport,scope:reportScope});
-      } catch { /* Keep the completed upgrade result if the refresh fails. */ }
+      await refreshReport(v, v);
     } catch (err) {
       setError(err instanceof ApiError ? err.detail : err instanceof Error ? err.message : 'Upgrade failed.');
     } finally {
@@ -379,8 +403,7 @@ export function VersionUpdateHelper({
           hashes: item.hashes,
         },
       );
-      onRefreshInstalled?.();
-      await scanCompatibility(true);
+      await scanCompatibility(true, true);
     } catch (err) {
       setError(err instanceof ApiError ? err.detail : `Failed to update ${item.title}.`);
     }
@@ -410,10 +433,11 @@ export function VersionUpdateHelper({
       const builds = await api.jarBuilds(server.server_type, v);
       const latestBuild = sortServerBuilds(builds)[0]?.build ?? '';
       await api.installServer(server.id, { version: v, build: latestBuild });
+      setUpgraded({ serverId: server.id, from: server.version, to: v });
       setServerUpgradeSuccess(
         `Server jar upgraded to ${server.server_type} ${v}${latestBuild ? ` (build ${latestBuild})` : ''}! Restart the server to run the new version.`,
       );
-      onRefreshInstalled?.();
+      await refreshReport(v, v);
     } catch (err) {
       setError(err instanceof ApiError ? err.detail : 'Failed to upgrade server jar.');
     } finally {
@@ -441,7 +465,7 @@ export function VersionUpdateHelper({
       `**Overall Readiness**: ${report.compatible_count}/${report.total_mods} mods ready (${Math.round(
         (report.compatible_count / (report.total_mods || 1)) * 100,
       )}%)`,
-      `**Current Server**: ${server.server_type} ${server.version || 'Unknown'}`,
+      `**Current Server**: ${server.server_type} ${currentVersion || 'Unknown'}`,
       `**Target Version**: Minecraft ${v}`,
       '',
       `### 🟢 Ready for ${v} (${readyList.length})`,
@@ -520,6 +544,12 @@ export function VersionUpdateHelper({
     return Math.round((report.compatible_count / report.total_mods) * 100);
   }, [report]);
 
+  const upgradeNeeds = [
+    !canBackup && 'create backups',
+    !!report?.update_count && !canManageMods && 'manage mods',
+    !canRebuild && 'rebuild servers',
+  ].filter(Boolean);
+
   return (
     <>
       {dialog}
@@ -548,7 +578,7 @@ export function VersionUpdateHelper({
               <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-background/80 border border-border/50 text-xs  shrink-0">
                 <span className="text-muted-foreground font-medium">Current:</span>
                 <Badge variant="outline" className="font-mono text-xs px-1.5 py-0">
-                  {server.server_type} {server.version || 'unknown'}
+                  {server.server_type} {currentVersion || 'unknown'}
                 </Badge>
               </div>
 
@@ -580,7 +610,7 @@ export function VersionUpdateHelper({
                   >
                     {availableVersions.map((v) => (
                       <option key={v.name} value={v.name}>
-                        MC {v.name} {v.name === server.version ? '(Current)' : ''}
+                        MC {v.name} {v.name === currentVersion ? '(Current)' : ''}
                       </option>
                     ))}
                     <option value="__custom__">Custom Version...</option>
@@ -719,7 +749,7 @@ export function VersionUpdateHelper({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 text-xs text-muted-foreground border-t border-border/50">
               <div className="flex items-center gap-1.5 truncate">
                 <span className="font-medium text-foreground">Current:</span>
-                <span className="font-mono">{server.server_type} {server.version || 'unknown'}</span>
+                <span className="font-mono">{server.server_type} {currentVersion || 'unknown'}</span>
               </div>
               <div className="flex items-center gap-1.5 truncate">
                 <span className="font-medium text-foreground">Target:</span>
@@ -799,7 +829,8 @@ export function VersionUpdateHelper({
                   <Button
                     size="sm"
                     onClick={() => void handleOneClickUpgrade()}
-                    disabled={upgradingAll || updatingBatch || upgradingServerJar || scanning}
+                    disabled={upgradingAll || updatingBatch || upgradingServerJar || scanning || upgradeNeeds.length > 0}
+                    aria-describedby={upgradeNeeds.length > 0 ? 'upgrade-all-unavailable' : undefined}
                     className="h-9 gap-2 text-xs font-semibold bg-primary hover:bg-primary/90 text-primary-foreground "
                     title="Creates a backup, updates compatible mods, and upgrades server software"
                   >
@@ -833,7 +864,8 @@ export function VersionUpdateHelper({
                     size="sm"
                     variant="outline"
                     onClick={() => void handleUpgradeServerJar()}
-                    disabled={upgradingServerJar || scanning || updatingBatch}
+                    disabled={upgradingServerJar || scanning || updatingBatch || !canRebuild}
+                    aria-describedby={canRebuild ? undefined : 'upgrade-jar-unavailable'}
                     className="h-9 gap-1.5 text-xs font-semibold border-primary/40 bg-primary/10 text-primary hover:bg-primary/20 "
                   >
                     <RotateCw className="h-3.5 w-3.5" />
@@ -842,6 +874,22 @@ export function VersionUpdateHelper({
                 )}
               </div>
             </div>
+
+            {((report.ready_to_update && (upgradeNeeds.length > 0 || !canRebuild)) || !canBackup) && (
+              <div className="space-y-1 text-xs text-muted-foreground">
+                {report.ready_to_update && upgradeNeeds.length > 0 && (
+                  <p id="upgrade-all-unavailable">
+                    Upgrading server &amp; mods is unavailable: you need permission to {upgradeNeeds.join(', ')}.
+                  </p>
+                )}
+                {report.ready_to_update && !canRebuild && (
+                  <p id="upgrade-jar-unavailable">Upgrading the server jar is unavailable: you need permission to rebuild servers.</p>
+                )}
+                {!canBackup && (
+                  <p id="backup-unavailable">Creating a backup is unavailable: you need permission to create backups.</p>
+                )}
+              </div>
+            )}
 
             {/* Metrics Grid */}
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -1039,7 +1087,8 @@ export function VersionUpdateHelper({
                   variant="outline"
                   size="sm"
                   onClick={() => void handleCreateBackup()}
-                  disabled={creatingBackup}
+                  disabled={creatingBackup || !canBackup}
+                  aria-describedby={canBackup ? undefined : 'backup-unavailable'}
                   className="h-8 gap-1.5 text-xs"
                   title="Create a safety backup before applying updates"
                 >
@@ -1292,7 +1341,7 @@ export function VersionUpdateHelper({
                         {/* External Project Link */}
                         {item.provider === 'modrinth' && (item.project_slug || item.project_id) && (
                           <a
-                            href={`https://modrinth.com/mod/${item.project_slug || item.project_id}`}
+                            href={`https://modrinth.com/mod/${encodeURIComponent(item.project_slug || item.project_id || '')}`}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="flex h-8 w-8 items-center justify-center rounded-lg border border-border/80 text-muted-foreground hover:text-foreground hover:bg-secondary/60 transition-colors"
@@ -1311,7 +1360,7 @@ export function VersionUpdateHelper({
         )}
 
         {/* Empty state when no report has loaded yet */}
-        {!report && !scanning && (
+        {!report && !scanning && !updatingBatch && !upgradingAll && !upgradingServerJar && (
           <div className="rounded-2xl border border-dashed border-border/80 bg-card/50 p-10 sm:p-12 text-center space-y-4">
             <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-primary/10 text-primary">
               <Sparkles className="h-6 w-6" />
@@ -1344,12 +1393,12 @@ export function VersionUpdateHelper({
           server={server}
           mod={pickerMod.mod}
           updateInfo={pickerMod.updateInfo}
+          targetVersion={effectiveTargetVersion}
           isOpen={true}
           onClose={() => setPickerMod(null)}
           onUpdated={async () => {
             setPickerMod(null);
-            onRefreshInstalled?.();
-            await scanCompatibility(true);
+            await scanCompatibility(true, true);
           }}
         />
       )}

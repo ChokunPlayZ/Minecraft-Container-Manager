@@ -158,7 +158,7 @@ export function ModsPanel({ server }: { server: Server }) {
       if (unsupported) {
         setItems([]);
         setError(null);
-        return;
+        return [];
       }
       try {
         const res = await api.mods(server.id);
@@ -169,6 +169,7 @@ export function ModsPanel({ server }: { server: Server }) {
         if (andCheckUpdates) {
           void checkForUpdates(loadedItems);
         }
+        return loadedItems;
       } catch (err) {
         setError(err instanceof ApiError ? err.detail : 'Failed to load mods');
       }
@@ -1148,9 +1149,7 @@ export function ModsPanel({ server }: { server: Server }) {
           <VersionUpdateHelper
             server={server}
             installedMods={items}
-            onRefreshInstalled={() => {
-              void load(true);
-            }}
+            onRefreshInstalled={() => load(true)}
           />
         )}
 

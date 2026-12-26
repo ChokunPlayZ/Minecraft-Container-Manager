@@ -47,7 +47,7 @@ func TestCurseForgeServerOperationsUseSharedKey(t *testing.T) {
 	if err != nil || updates.UpdateCount != 1 || len(updates.Errors) != 0 {
 		t.Fatalf("updates: %+v %v", updates, err)
 	}
-	versions, err := st.GetModAvailableJars(ctx, serverID, "example-old.jar")
+	versions, err := st.GetModAvailableJars(ctx, serverID, "example-old.jar", "")
 	if err != nil || len(versions) != 1 {
 		t.Fatalf("available versions: %+v %v", versions, err)
 	}
