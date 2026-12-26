@@ -98,6 +98,17 @@ export interface TwoFactorChallenge {
 
 export type LoginResult = Me | TwoFactorChallenge;
 
+/** go-webauthn wraps the browser options in `publicKey`; binary fields are base64url. */
+export interface PasskeyRegistrationBegin {
+  registration_id: string;
+  options: { publicKey: PublicKeyCredentialCreationOptionsJSON };
+}
+
+export interface PasskeyLoginBegin {
+  login_id: string;
+  options: { publicKey: PublicKeyCredentialRequestOptionsJSON; mediation?: CredentialMediationRequirement };
+}
+
 export interface PasskeyMeta {
   id: string;
   name: string;

@@ -7,6 +7,7 @@ import { AppShell } from '../components/app-shell';
 import { RequireAuth } from '../components/require-auth';
 import { SettingsTabs } from '../components/settings-tabs';
 import { useAuth } from '../lib/auth';
+import { credentialToJSON, isPasskeyCancelled, parseCreationOptions, passkeyErrorMessage, passkeyUnavailableReason } from '../lib/webauthn';
 import { useTheme } from '../components/theme-provider';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
 import { Button } from '../components/ui/button';
@@ -370,27 +371,25 @@ function PasskeyCard() {
   }, [reload]);
 
   async function register() {
-    setBusy(true);
     setError(null);
     setSaved(null);
+    const unavailable = passkeyUnavailableReason();
+    if (unavailable) {
+      setError(unavailable);
+      return;
+    }
+    setBusy(true);
     try {
       const begin = await api.passkeyRegisterBegin();
-      if (!navigator.credentials || typeof navigator.credentials.create !== 'function') {
-        setError('This browser does not support passkeys.');
-        return;
-      }
       const credential = (await navigator.credentials.create({
-        publicKey: begin.options as PublicKeyCredentialCreationOptions,
+        publicKey: parseCreationOptions(begin.options.publicKey),
       })) as PublicKeyCredential | null;
-      if (!credential) {
-        setError('Passkey registration was cancelled.');
-        return;
-      }
-      await api.passkeyRegisterFinish(begin.registration_id, credential.toJSON());
+      if (!credential) return;
+      await api.passkeyRegisterFinish(begin.registration_id, credentialToJSON(credential));
       setSaved('Passkey added.');
       await reload();
     } catch (e) {
-      setError(errorMessage(e));
+      if (!isPasskeyCancelled(e)) setError(passkeyErrorMessage(e) ?? errorMessage(e));
     } finally {
       setBusy(false);
     }

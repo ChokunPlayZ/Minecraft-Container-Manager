@@ -54,6 +54,8 @@ import type {
   UnzipResult,
   User,
   PasskeyMeta,
+  PasskeyRegistrationBegin,
+  PasskeyLoginBegin,
   DNSRecord,
   DNSStatusResponse,
   ServerDNSResponse,
@@ -402,15 +404,21 @@ export const api = {
   passkeyList: () => request<PasskeyMeta[]>('/api/passkey'),
 
   passkeyRegisterBegin: () =>
-    request<{ registration_id: string; options: PublicKeyCredentialCreationOptions }>(
-      '/api/passkey/register/begin',
-      { method: 'POST' },
-    ),
+    request<PasskeyRegistrationBegin>('/api/passkey/register/begin', { method: 'POST' }),
 
   passkeyRegisterFinish: (registration_id: string, credential: unknown, name?: string) =>
     request<{ ok: boolean }>('/api/passkey/register/finish', {
       method: 'POST',
       body: JSON.stringify({ registration_id, name, ...(credential as object) }),
+    }),
+
+  passkeyLoginBegin: () =>
+    request<PasskeyLoginBegin>('/api/passkey/login/begin', { method: 'POST' }),
+
+  passkeyLoginFinish: (login_id: string, credential: unknown) =>
+    request<{ ok: boolean }>('/api/passkey/login/finish', {
+      method: 'POST',
+      body: JSON.stringify({ login_id, ...(credential as object) }),
     }),
 
   passkeyDelete: (id: string) =>

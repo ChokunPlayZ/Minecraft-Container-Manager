@@ -1,7 +1,9 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { KeyRound } from 'lucide-react';
 import { useAuth } from '../lib/auth';
 import { api, ApiError } from '../api/client';
+import { credentialToJSON, isPasskeyCancelled, parseRequestOptions, passkeyErrorMessage, passkeyUnavailableReason } from '../lib/webauthn';
 import { AuthScreen } from '../components/auth-screen';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
@@ -42,6 +44,25 @@ function LoginRoute() {
     setCode('');
     setPassword('');
     setError(null);
+  }
+
+  async function signInWithPasskey() {
+    setBusy(true);
+    setError(null);
+    try {
+      const begin = await api.passkeyLoginBegin();
+      // No mediation: a button press wants the browser's modal prompt.
+      const credential = (await navigator.credentials.get({
+        publicKey: parseRequestOptions(begin.options.publicKey),
+      })) as PublicKeyCredential | null;
+      if (!credential) return;
+      await api.passkeyLoginFinish(begin.login_id, credentialToJSON(credential));
+      finishSignIn(await api.me());
+    } catch (err) {
+      if (!isPasskeyCancelled(err)) setError(passkeyErrorMessage(err) ?? signInError(err));
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function onSubmit(e: FormEvent) {
@@ -120,6 +141,12 @@ function LoginRoute() {
         <Button type="submit" className="w-full" disabled={busy}>
           {needsCode ? (busy ? 'Verifying...' : 'Verify code') : (busy ? 'Signing in...' : 'Sign in')}
         </Button>
+        {!needsCode && passkeyUnavailableReason() === null && (
+          <Button variant="outline" className="w-full" onClick={() => void signInWithPasskey()} disabled={busy}>
+            <KeyRound aria-hidden="true" />
+            Sign in with a passkey
+          </Button>
+        )}
         {needsCode && (
           <Button variant="ghost" className="w-full" onClick={changeAccount} disabled={busy}>
             Use a different account

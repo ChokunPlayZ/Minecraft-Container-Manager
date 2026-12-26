@@ -268,7 +268,7 @@ Compose, or who use macOS.
 
 **App Settings** in the main navigation contains shared installation controls: updates, DNS providers, port allocation, Discord notifications, and the CurseForge API key. Changes apply to all panel users.
 
-Open **User Settings** from your profile in the sidebar or the avatar on mobile to manage your email, password, two-factor authentication, and passkeys. **Appearance** contains the theme preference, which is saved in the current browser and also available from the header theme menu.
+Open **User Settings** from your profile in the sidebar or the avatar on mobile to manage your email, password, two-factor authentication, and passkeys. With two-factor authentication on, password sign-in asks for a code from your authenticator app. **Sign in with a passkey** replaces both the password and the code, so the device must verify you with a PIN or biometrics. Browsers only offer passkeys over HTTPS (or on `localhost`) and at a host name, not an IP address; set `MCM_WEB_AUTHN_RPID` to that host name and `MCM_WEB_AUTHN_RP_ORIGIN` to the full address you open. **Appearance** contains the theme preference, which is saved in the current browser and also available from the header theme menu.
 
 App settings remain at `/settings`; personal settings are at `/user-settings`. Existing `/settings?tab=account` links redirect to User Settings.
 
