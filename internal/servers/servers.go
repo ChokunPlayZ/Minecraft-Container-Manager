@@ -66,6 +66,9 @@ const (
 	StateBuilding   = "building"
 )
 
+// ErrNoConsole is returned when a server has no console output to stream yet.
+var ErrNoConsole = errors.New("server has no console yet")
+
 // ErrNotFound is returned when a server id does not exist.
 var ErrNotFound = errors.New("server not found")
 
@@ -1409,20 +1412,21 @@ func calculateDirSize(path string) uint64 {
 	return uint64(total)
 }
 
-// Console streams container logs for a server.
+// Console streams container logs for a server. It is read-only: a server with
+// no container, or one that has never been started, returns ErrNoConsole.
 func (s *Store) Console(ctx context.Context, id string, follow bool) (io.ReadCloser, error) {
-	mu := s.lifecycleLock(id)
-	mu.Lock()
-	defer mu.Unlock()
 	srv, err := s.Get(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	if srv.ContainerID == "" {
-		srv, err = s.ensureContainer(ctx, srv)
-		if err != nil {
-			return nil, err
-		}
+	if srv.ContainerID == "" || isDockerNil(s.docker) {
+		return nil, ErrNoConsole
+	}
+	// Following a container that has not started ends at once, so report it as
+	// having no console yet and let the caller wait for it to start.
+	inspect, err := s.docker.Inspect(ctx, srv.ContainerID)
+	if errdefs.IsNotFound(err) || (err == nil && inspect.Status == "created") {
+		return nil, ErrNoConsole
 	}
 	return s.docker.Logs(ctx, srv.ContainerID, follow)
 }

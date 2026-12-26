@@ -232,6 +232,7 @@ Compose, or who use macOS.
 
 ### ⚡ Live Console & Command Line
 - **Real-Time Streaming**: Live server logs streamed directly to the browser using Server-Sent Events (SSE).
+- **Read-Only Viewing**: Opening the console never installs or provisions a server. A server that has not been started shows an empty console, and its logs appear once it starts.
 - **Last-Event-ID Resumption**: Seamlessly reconnects to log streams after network hiccups without duplicate messages or log gaps.
 - **Interactive Command Input**: Send console commands directly to the running server via native FIFO stdin pipe (`/tmp/console.in`) with RCON fallback.
 - **Smart Auto-Scroll**: Sticky bottom-scrolling that pauses automatically when scrolling up to inspect past logs.

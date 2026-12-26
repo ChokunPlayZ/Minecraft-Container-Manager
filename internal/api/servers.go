@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -278,18 +279,28 @@ func (s *Server) handleCopyServer(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleServerConsole(w http.ResponseWriter, r *http.Request) {
-	rc, err := s.servers.Console(r.Context(), r.PathValue("id"), true)
-	if err != nil {
-		s.writeServerErr(w, err)
-		return
-	}
-	defer rc.Close()
+	id := r.PathValue("id")
 	lastID := 0
 	if lastIDStr := r.Header.Get("Last-Event-ID"); lastIDStr != "" {
 		if n, err := strconv.Atoi(lastIDStr); err == nil && n > 0 {
 			lastID = n
 		}
 	}
+	rc, err := s.servers.Console(r.Context(), id, true)
+	if errors.Is(err, servers.ErrNoConsole) {
+		// Keep the stream open and attach once the server starts. An error or a
+		// closed stream would make the browser give up or reconnect in a loop.
+		rc, err = newPendingConsole(r.Context(), consolePollInterval, func(ctx context.Context) (io.ReadCloser, error) {
+			return s.servers.Console(ctx, id, true)
+		}), nil
+		// Line numbers restart with the new container's log.
+		lastID = 0
+	}
+	if err != nil {
+		s.writeServerErr(w, err)
+		return
+	}
+	defer rc.Close()
 	s.streamConsole(r.Context(), w, rc, lastID)
 }
 

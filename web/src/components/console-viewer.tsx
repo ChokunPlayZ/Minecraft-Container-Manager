@@ -43,7 +43,6 @@ export function ConsoleViewer({ serverId, running, canSend = true }: { serverId:
     const startedRunning = !isFirstMount && !wasRunning && !!running;
 
     if (serverChanged) {
-      setLines([]);
       if (activeStreamRef.current) {
         activeStreamRef.current.close();
         activeStreamRef.current = null;
@@ -56,6 +55,8 @@ export function ConsoleViewer({ serverId, running, canSend = true }: { serverId:
         activeStreamRef.current = null;
       }
 
+      // A new stream replays the log from the start, so drop what is shown.
+      setLines([]);
       const close = api.openConsoleStream(serverId, (line) => {
         setLines((prev) => {
           const next = [...prev, line];
