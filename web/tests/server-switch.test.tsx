@@ -134,8 +134,8 @@ describe('switching between servers', () => {
   });
 
   it('does not leave the next server when deleting the previous one finishes', async () => {
-    const pending = deferred<{ ok: boolean }>();
-    const remove = vi.spyOn(api, 'deleteServer').mockReturnValue(pending.promise as ReturnType<typeof api.deleteServer>);
+    const pending = deferred<void>();
+    const remove = vi.spyOn(api, 'deleteServer').mockReturnValue(pending.promise);
     const user = userEvent.setup();
     const go = open();
     await heading('Alpha');
@@ -145,7 +145,7 @@ describe('switching between servers', () => {
     await waitFor(() => expect(remove).toHaveBeenCalledWith('a'));
     go('b');
     await heading('Beta');
-    await act(async () => pending.resolve({ ok: true }));
+    await act(async () => pending.resolve());
     expect(route.navigate).not.toHaveBeenCalled();
   });
 });

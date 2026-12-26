@@ -535,7 +535,7 @@ describe('FileManager late responses', () => {
     vi.mocked(api.listFiles).mockImplementation((_id, path) => Promise.resolve(path === 'plugins'
       ? { path, entries: [file('plugin.yml')] }
       : { path: '', entries: [entry, folder('plugins')] }));
-    const save = deferred<FileContent>();
+    const save = deferred<Awaited<ReturnType<typeof api.writeFileContent>>>();
     vi.spyOn(api, 'writeFileContent').mockReturnValue(save.promise);
     const user = userEvent.setup();
     render(<FileManager server={server} />);
@@ -544,7 +544,7 @@ describe('FileManager late responses', () => {
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await user.click(screen.getByRole('button', { name: 'plugins' }));
     await screen.findByRole('button', { name: 'plugin.yml' });
-    await act(async () => save.resolve(snapshot('saved', 'next')));
+    await act(async () => save.resolve({ ...entry, revision: 'next' }));
     expect(screen.getByRole('button', { name: 'plugin.yml' })).toBeInTheDocument();
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
   });
@@ -588,7 +588,7 @@ describe('FileManager renaming the open file', () => {
       ? { path, entries: [entry] }
       : { path: '', entries: [folder('plugins')] }));
     vi.spyOn(api, 'renameFile').mockResolvedValue(entry);
-    const write = vi.spyOn(api, 'writeFileContent').mockResolvedValue(snapshot('edited', 'next'));
+    const write = vi.spyOn(api, 'writeFileContent').mockResolvedValue({ ...entry, revision: 'next' });
     const user = userEvent.setup();
     render(<FileManager server={server} />);
     await user.click(await screen.findByRole('button', { name: 'plugins' }));
