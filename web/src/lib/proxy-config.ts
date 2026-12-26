@@ -130,7 +130,7 @@ function lineEnd(text: string, pos: number): number {
 
 function insertLines(text: string, pos: number, lines: string[]): string {
   const eol = newline(text);
-  const lead = pos > 0 && text[pos - 1] !== '\n' ? eol : '';
+  const lead = pos > 0 && text[pos - 1] !== '\n' && text[pos - 1] !== '\ufeff' ? eol : '';
   return splice(text, pos, pos, lead + lines.join(eol) + eol);
 }
 
@@ -353,7 +353,8 @@ function setTomlValue(text: string, path: string[], literal: (previous?: string)
   // Keep new backend servers above the `try` list.
   const after = siblings.filter((e) => e.path[e.path.length - 1] !== 'try').pop();
   if (after) return insertLines(text, after.line.end, [assignment]);
-  if (parent.length === 0) return insertLines(text, 0, [assignment]);
+  // A byte order mark is only valid at the very start.
+  if (parent.length === 0) return insertLines(text, text.charCodeAt(0) === 0xfeff ? 1 : 0, [assignment]);
   const header = tables.find((t) => sameList(t.path, parent));
   if (header) return insertLines(text, header.line.end, [assignment]);
   const dotted = entries.filter((e) => e.table.length === 0 && e.path[0] === parent[0]).pop();
@@ -680,6 +681,13 @@ function removeYamlServer(text: string, name: string): string {
 function setYamlPriorities(text: string, next: string[]): string {
   const { listener, priorities } = loadYaml(text);
   const seq = priorities?.value;
+  if (listener?.flow && (!priorities || !isSeq(seq) || seq.items.length === 0)) {
+    // Block entries are not allowed inside `{...}`.
+    const list = `[${next.map((name) => yamlString(name)).join(', ')}]`;
+    return priorities
+      ? replaceYamlValue(text, priorities, ` ${list}`)
+      : addYamlEntry(text, listener, undefined, [`priorities: ${list}`]);
+  }
   if (!priorities || !isSeq(seq) || seq.items.length === 0) {
     const items = next.map((name) => `- ${yamlString(name)}`);
     if (!priorities) {
@@ -714,7 +722,13 @@ function setYamlPriorities(text: string, next: string[]): string {
 
   const keep = keptEntries(seq.items.map(values), next);
   const last = seq.items[seq.items.length - 1];
-  const dash = lineStart(text, rangeOf(last)[0]);
+  // The dash can be on a line of its own above the name.
+  const dashLine = (node: unknown) => {
+    const dash = text.slice(0, rangeOf(node)[0]).search(/-\s*$/);
+    if (dash < 0) throw new ProxyConfigError('config.yml: "priorities" has a layout the form cannot edit.');
+    return lineStart(text, dash);
+  };
+  const dash = dashLine(last);
   const indent = /^[ \t]*/.exec(text.slice(dash))?.[0] ?? '';
   let out = text;
   const added = next.slice(keep.filter(Boolean).length).map((name) => `${indent}- ${yamlString(name)}`);
@@ -722,8 +736,7 @@ function setYamlPriorities(text: string, next: string[]): string {
   // Remove from the bottom up so earlier offsets stay valid.
   for (let i = seq.items.length - 1; i >= 0; i -= 1) {
     if (keep[i]) continue;
-    const [start, end] = rangeOf(seq.items[i]);
-    out = splice(out, lineStart(out, start), lineEnd(out, end), '');
+    out = splice(out, dashLine(seq.items[i]), lineEnd(out, rangeOf(seq.items[i])[1]), '');
   }
   if (next.length === 0) {
     const colon = afterColon(text, priorities);

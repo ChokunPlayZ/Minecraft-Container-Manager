@@ -447,6 +447,8 @@ export interface ParsedPropertyLine {
   eol: string;
   /** Everything before the value, reused when the value changes. */
   prefix?: string;
+  /** Whether the prefix separates key and value with `=` or `:`, not only spaces. */
+  delimited?: boolean;
   original?: { value: string; raw: string };
 }
 
@@ -538,7 +540,7 @@ export function parseProperties(raw: string): ParsedPropertyLine[] {
     }
     const prefix = indentAndKey + separator;
     const value = unescapeProperty(logical.slice(prefix.length));
-    lines.push({ id: nextId(), type: 'property', key, value, raw: text, eol, prefix, original: { value, raw: text } });
+    lines.push({ id: nextId(), type: 'property', key, value, raw: text, eol, prefix, delimited: /[=:]/.test(separator), original: { value, raw: text } });
   }
   return lines;
 }
@@ -579,7 +581,7 @@ export function updatePropertyInLines(
     // Restoring the loaded value restores its exact spelling too.
     if (line.original?.value === value) return { ...line, value, raw: line.original.raw };
     let prefix = line.prefix ?? `${escapeKey(key)}=`;
-    if (!/[=:]/.test(prefix.slice(-3)) && /^[=:]/.test(value)) prefix += '\\';
+    if (line.prefix !== undefined && !line.delimited && /^[=:]/.test(value)) prefix += '\\';
     return { ...line, value, raw: prefix + escapeValue(key, value) };
   });
   if (found) return updated;

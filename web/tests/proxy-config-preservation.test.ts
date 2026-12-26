@@ -255,3 +255,30 @@ describe('BungeeCord config.yml preservation', () => {
     expect(() => parseBungeeYaml('servers:\n- a\n')).toThrow(ProxyConfigError);
   });
 });
+
+describe('uncommon but valid layouts', () => {
+  it.each([
+    ['no priorities', '- {host: 0.0.0.0:25577}'],
+    ['empty priorities', '- {host: 0.0.0.0:25577, priorities: []}'],
+    ['null priorities', '- {priorities: , host: 0.0.0.0:25577}'],
+  ])('adds priorities to a flow style listener with %s', (_, listener) => {
+    const source = `listeners:\n${listener}\nservers: {}\n`;
+    const next = { ...parseBungeeYaml(source), tryServers: ['lobby', '007'] };
+    const out = serializeBungeeYaml(next, source);
+    expect(parseBungeeYaml(out)).toEqual(next);
+  });
+
+  it('edits priorities whose dash is on its own line', () => {
+    const source = 'listeners:\n- host: a:1\n  priorities:\n    -\n      lobby\n    -\n      pvp\n  max_players: 5\n';
+    for (const tryServers of [['pvp'], ['lobby'], [], ['lobby', 'pvp', 'new']]) {
+      const next = { ...parseBungeeYaml(source), tryServers };
+      expect(parseBungeeYaml(serializeBungeeYaml(next, source))).toEqual(next);
+    }
+  });
+
+  it('keeps a byte order mark first when adding a root key', () => {
+    const source = '\ufeff[servers]\nlobby = "127.0.0.1:25565"\n';
+    const out = serializeVelocityToml({ ...parseVelocityToml(source), onlineMode: false }, source);
+    expect(out).toBe('\ufeffonline-mode = false\n[servers]\nlobby = "127.0.0.1:25565"\n');
+  });
+});

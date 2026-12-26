@@ -57,3 +57,12 @@ describe('server.properties escapes', () => {
     expect(out).toBe(`${raw}pvp=true\r\n`);
   });
 });
+
+describe('space separated properties', () => {
+  it.each(['=new', ':new'])('keeps the value %s when the key ends in an escaped separator', (value) => {
+    for (const [line, key] of [['a\\= old', 'a='], ['a\\: old', 'a:'], ['a old', 'a']]) {
+      const out = serializeProperties(updatePropertyInLines(parseProperties(line), key, value));
+      expect(getPropertiesMap(parseProperties(out))).toEqual({ [key]: value });
+    }
+  });
+});
