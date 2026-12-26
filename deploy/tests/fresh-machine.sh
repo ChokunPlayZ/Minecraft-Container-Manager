@@ -17,7 +17,14 @@ name="mcm-fresh-$(printf '%s' "$image-$account-$engine-$panel" | tr -c 'a-z0-9\n
 work=$(mktemp -d)
 
 cleanup() {
+    local result=$?
     rm -rf -- "$work"
+    # The machine is about to go, so keep the reason a service failed.
+    if ((result != 0)); then
+        echo '== Service logs after the failure' >&2
+        docker exec "$name" journalctl --no-pager --priority=warning --lines=40 >&2 || true
+        docker exec "$name" journalctl --no-pager --unit=docker --lines=40 >&2 || true
+    fi
     [[ -n "${KEEP:-}" ]] || docker rm -fv "$name" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
