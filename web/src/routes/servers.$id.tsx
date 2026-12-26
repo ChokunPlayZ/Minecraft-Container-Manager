@@ -684,7 +684,7 @@ function ServerDetail({ id }: { id: string }) {
 
               <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1.5fr)_minmax(340px,1fr)]">
                 {can('servers.edit', id) && <ServerSettings
-                  key={`${server.name}-${server.ram_mb}-${server.host_port}-${server.needs_rebuild}`}
+                  key={server.id}
                   server={server}
                   onSaved={(s) => setServer(s)}
                   onRebuild={() => void handleRecreate()}
