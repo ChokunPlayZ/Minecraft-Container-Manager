@@ -555,8 +555,8 @@ describe('FileManager Go up', () => {
     vi.mocked(api.listFiles).mockImplementation((_id, path) => Promise.resolve({ path: path ?? '', entries: [folder('world')] }));
     const user = userEvent.setup();
     render(<FileManager server={server} />);
-    const open = async () => user.click(await screen.findByRole('button', { name: 'world' }));
-    await screen.findByRole('button', { name: 'world' });
+    const open = async () => user.click(within(await screen.findByLabelText('world', { selector: 'div' })).getByRole('button', { name: 'world' }));
+    await screen.findByLabelText('world', { selector: 'div' });
     expect(screen.queryByRole('button', { name: 'Go up' })).not.toBeInTheDocument();
     await open();
     await user.click(screen.getByRole('button', { name: 'Go up' }));
