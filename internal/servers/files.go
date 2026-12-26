@@ -127,6 +127,13 @@ func (s *Store) openDataRoot(id string) (*os.Root, error) {
 	}
 	return root, err
 }
+
+// openExistingDataRoot opens a server's directory for reading. Unlike
+// openDataRoot it neither queries the database nor creates a missing directory,
+// so it is safe inside status reconciliation and lock holders.
+func (s *Store) openExistingDataRoot(id string) (*os.Root, error) {
+	return os.OpenRoot(s.dataPath(id))
+}
 func safeRel(rel string) (string, error) {
 	clean, err := storage.Clean(rel)
 	if err != nil {

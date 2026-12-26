@@ -3,7 +3,6 @@ package servers
 
 import (
 	"archive/zip"
-	"bufio"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -896,16 +895,40 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 	return nil
 }
 
+// readInstallState returns the installing or building state recorded in
+// .mcm_state, or "" when there is none that can be read safely.
+func (s *Store) readInstallState(id string) string {
+	root, err := s.openExistingDataRoot(id)
+	if err != nil {
+		return ""
+	}
+	defer root.Close()
+	content, err := readContainedFile(root, ".mcm_state", 4096)
+	if err != nil {
+		return ""
+	}
+	if state := strings.TrimSpace(string(content)); state == StateInstalling || state == StateBuilding {
+		return state
+	}
+	return ""
+}
+
+// readServerDir lists a directory beneath a server root without blocking.
+func (s *Store) readServerDir(id, name string) ([]fs.DirEntry, error) {
+	root, err := s.openExistingDataRoot(id)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return fs.ReadDir(serverDirFS{root}, name)
+}
+
 // pendingInitialState detects whether a server is currently running or about to run
 // an installer or build step (e.g. Forge installer, Spigot BuildTools, or Sponge libraries download).
 func (s *Store) pendingInitialState(id string, srv Server) string {
 	dataDir := s.dataPath(id)
-	stateFile := filepath.Join(dataDir, ".mcm_state")
-	if content, err := os.ReadFile(stateFile); err == nil {
-		st := strings.TrimSpace(string(content))
-		if st == StateInstalling || st == StateBuilding {
-			return st
-		}
+	if st := s.readInstallState(id); st != "" {
+		return st
 	}
 	serverJar := filepath.Join(dataDir, "server.jar")
 	runSh := filepath.Join(dataDir, "run.sh")
@@ -941,7 +964,7 @@ func (s *Store) pendingInitialState(id string, srv Server) string {
 		if fi, err := os.Stat(libDir); os.IsNotExist(err) || (err == nil && !fi.IsDir()) {
 			return StateInstalling
 		}
-		if entries, err := os.ReadDir(libDir); err == nil && len(entries) == 0 {
+		if entries, err := s.readServerDir(id, "libraries"); err == nil && len(entries) == 0 {
 			return StateInstalling
 		}
 	}
@@ -1271,12 +1294,8 @@ func (s *Store) Status(ctx context.Context, id string) (Server, error) {
 		return srv, nil
 	}
 	if mapped == StateRunning {
-		stateFile := filepath.Join(s.dataPath(id), ".mcm_state")
-		if content, err := os.ReadFile(stateFile); err == nil {
-			subState := strings.TrimSpace(string(content))
-			if subState == StateInstalling || subState == StateBuilding {
-				mapped = subState
-			}
+		if subState := s.readInstallState(id); subState != "" {
+			mapped = subState
 		}
 	}
 	if mapped != srv.State {
@@ -2132,20 +2151,10 @@ func copyServerFile(ctx context.Context, src, dst *os.Root, name string) error {
 // copyLevelName reads level-name from server.properties, ignoring a missing or
 // unsafe file in favor of the default.
 func copyLevelName(root *os.Root) string {
-	f, err := storage.OpenRegular(root, "server.properties")
-	if err != nil {
-		return "world"
+	if props, err := readProps(root); err == nil && props["level-name"] != "" {
+		return props["level-name"]
 	}
-	defer f.Close()
-	levelName := "world"
-	scanner := bufio.NewScanner(io.LimitReader(f, maxEditBytes))
-	for scanner.Scan() {
-		key, value, found := strings.Cut(scanner.Text(), "=")
-		if value = strings.TrimSpace(value); found && strings.TrimSpace(key) == "level-name" && value != "" {
-			levelName = value
-		}
-	}
-	return levelName
+	return "world"
 }
 
 func getFirstPathSegment(rel string) string {

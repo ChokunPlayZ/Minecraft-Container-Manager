@@ -2,16 +2,40 @@ package servers
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/mcm-panel/mcm/internal/storage"
 )
 
-// readProps parses a Java-style .properties file into a map. Lines that start
+const serverPropertiesFile = "server.properties"
+
+// readContainedFile reads a regular file beneath a server root. Code in the
+// container controls that directory, so the open never blocks on a FIFO or
+// follows a link out of it, and the read is bounded.
+func readContainedFile(root *os.Root, name string, limit int64) ([]byte, error) {
+	f, err := storage.OpenContainedRegular(root, name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, ErrReadTooLarge
+	}
+	return data, nil
+}
+
+// readProps parses a server's server.properties into a map. Lines that start
 // with # are comments and are ignored.
-func readProps(path string) (map[string]string, error) {
-	data, err := os.ReadFile(path)
+func readProps(root *os.Root) (map[string]string, error) {
+	data, err := readContainedFile(root, serverPropertiesFile, maxEditBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -43,7 +67,12 @@ type rconConfig struct {
 // file is missing or RCON is disabled, Enabled is false.
 func (s *Store) readRCONConfig(id string) (rconConfig, error) {
 	cfg := rconConfig{Enabled: false}
-	props, err := readProps(filepath.Join(s.dataPath(id), "server.properties"))
+	root, err := s.openExistingDataRoot(id)
+	if err != nil {
+		return cfg, err
+	}
+	defer root.Close()
+	props, err := readProps(root)
 	if err != nil {
 		return cfg, err
 	}
