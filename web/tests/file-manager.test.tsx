@@ -549,3 +549,22 @@ describe('FileManager late responses', () => {
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
   });
 });
+
+describe('FileManager Go up', () => {
+  it('is offered below the root only, and returns one level at a time', async () => {
+    vi.mocked(api.listFiles).mockImplementation((_id, path) => Promise.resolve({ path: path ?? '', entries: [folder('world')] }));
+    const user = userEvent.setup();
+    render(<FileManager server={server} />);
+    const open = async () => user.click(await screen.findByRole('button', { name: 'world' }));
+    await screen.findByRole('button', { name: 'world' });
+    expect(screen.queryByRole('button', { name: 'Go up' })).not.toBeInTheDocument();
+    await open();
+    await user.click(screen.getByRole('button', { name: 'Go up' }));
+    expect(screen.queryByRole('button', { name: 'Go up' })).not.toBeInTheDocument();
+    expect(api.listFiles).toHaveBeenLastCalledWith(server.id, '');
+    await open();
+    await open();
+    await user.click(screen.getByRole('button', { name: 'Go up' }));
+    expect(api.listFiles).toHaveBeenLastCalledWith(server.id, 'world');
+  });
+});

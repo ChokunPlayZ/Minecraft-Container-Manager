@@ -704,7 +704,7 @@ export function FileManager({ server, onNBTDirtyChange }: { server: Server; onNB
                 </button>
               </span>
             ))}
-            {(cwd === '' || cwd.includes('/')) && (
+            {cwd !== '' && (
               <Button aria-label="Go up" variant="ghost" size="icon" title="Go up" disabled={busy} onClick={goUp} className="ml-1 h-6 w-6">
                 <ArrowUp className="h-3.5 w-3.5" />
               </Button>
