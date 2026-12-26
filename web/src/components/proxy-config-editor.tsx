@@ -387,7 +387,7 @@ export function ProxyConfigEditor({ server }: { server: Server }) {
           ))}
         {!canEdit && (
           <p className="mt-3 text-xs text-muted-foreground">
-            Read-only. Changing these settings requires the Edit servers permission.
+            Read-only. Changing these settings requires the Edit configuration permission.
           </p>
         )}
       </CardHeader>

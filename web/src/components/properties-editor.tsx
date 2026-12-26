@@ -324,7 +324,7 @@ function MinecraftPropertiesEditor({ server }: { server: Server }) {
         {dialog}
         {!canEdit && (
           <p className="text-xs text-muted-foreground">
-            Read-only. Changing these settings requires the Edit servers permission.
+            Read-only. Changing these settings requires the Edit configuration permission.
           </p>
         )}
 

@@ -219,7 +219,7 @@ Compose, or who use macOS.
 
 ### 🌐 Proxy Networks & Multi-Server Architecture
 - **Dedicated Container Network (`mcm-network`)**: Sibling containers join an isolated Docker bridge network where each container is addressable by its internal hostname (`mcm-<server-id>`).
-- **Proxy Config Editor**: Built-in visual editor and configuration generator for Velocity (`velocity.toml`) and BungeeCord / Waterfall (`config.yml`). It changes only the values you edit and keeps comments, unknown settings and formatting. A file it cannot read or edit safely opens in Raw mode with the reason. Editing requires the **Edit servers** permission.
+- **Proxy Config Editor**: Built-in visual editor and configuration generator for Velocity (`velocity.toml`) and BungeeCord / Waterfall (`config.yml`). It changes only the values you edit and keeps comments, unknown settings and formatting. A file it cannot read or edit safely opens in Raw mode with the reason. Editing requires the **Edit configuration** permission.
 - **Optional Host Ports**: Run backend servers entirely private on the internal Docker network with zero exposed host ports, routing all player traffic securely through your proxy.
 
 ### 🔄 Container Lifecycle, Rebuild Warnings & Server Cloning
@@ -314,7 +314,7 @@ The authenticated API exposes `GET`/`PUT /api/notifications/discord` and `POST /
 ### ⚙️ Server Properties & Visual MOTD Designer
 - **Interactive Property Editor**: Configure key gameplay settings (difficulty, gamemode, PvP, view distance, flight, spawn protection, hardcore, simulation distance, etc.) with intuitive UI toggles.
 - **Raw Configuration Mode**: Direct editing of the `server.properties` text file when raw precision is needed.
-- **Safe Edits**: Lines you do not change are kept as written. Escapes such as `\u00A7` are shown decoded, reloading asks before discarding unsaved changes, and users without the **Edit servers** permission see a read-only view.
+- **Safe Edits**: Lines you do not change are kept as written. Escapes such as `\u00A7` are shown decoded, reloading asks before discarding unsaved changes, and users without the **Edit configuration** permission see a read-only view.
 - **Visual MOTD Designer**: Design server MOTDs with color pickers, Minecraft formatting codes (`§a`, `§l`, etc.), and a real-time server list ping preview.
 
 ### 📁 Full-Featured File Manager
