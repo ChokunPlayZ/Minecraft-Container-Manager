@@ -187,8 +187,13 @@ func (s *Server) handleCheckPort(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_port", "Invalid port number")
 		return
 	}
+	protocol := r.URL.Query().Get("protocol")
+	if protocol != "" && protocol != "tcp" && protocol != "udp" {
+		writeError(w, http.StatusBadRequest, "invalid_protocol", "Protocol must be tcp or udp")
+		return
+	}
 	serverID := r.URL.Query().Get("server_id")
-	if checkErr := s.servers.CheckPortFree(r.Context(), serverID, port); checkErr != nil {
+	if checkErr := s.servers.CheckPortFree(r.Context(), serverID, port, protocol); checkErr != nil {
 		msg := checkErr.Error()
 		if user, ok := r.Context().Value(ctxUser).(auth.User); ok && user.Role != "administrator" && !user.AllServers {
 			msg = "Port is already in use"

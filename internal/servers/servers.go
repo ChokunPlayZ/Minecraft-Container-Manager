@@ -853,9 +853,10 @@ func (s *Store) ensurePortFree(ctx context.Context, id string, port int, proto s
 	return nil
 }
 
-// CheckPortFree checks if a port is available for a server on any protocol.
-func (s *Store) CheckPortFree(ctx context.Context, id string, port int) error {
-	return s.ensurePortFree(ctx, id, port, "")
+// CheckPortFree checks if a port is available for a server. proto is "tcp" or
+// "udp"; empty requires the port to be free on both.
+func (s *Store) CheckPortFree(ctx context.Context, id string, port int, proto string) error {
+	return s.ensurePortFree(ctx, id, port, proto)
 }
 
 // Delete removes a server record and its container if one exists.
