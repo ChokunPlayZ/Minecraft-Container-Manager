@@ -438,9 +438,16 @@ export const SCHEMA_MAP = new Map<string, PropertySchema>(
 export interface ParsedPropertyLine {
   id: string;
   type: 'property' | 'comment' | 'empty';
+  /** Decoded key and value of a property. */
   key?: string;
   value?: string;
+  /** The line as written, including any continuation lines. */
   raw: string;
+  /** The line break that follows, empty on the last line. */
+  eol: string;
+  /** Everything before the value, reused when the value changes. */
+  prefix?: string;
+  original?: { value: string; raw: string };
 }
 
 let lineCounter = 0;
@@ -449,40 +456,98 @@ function nextId(): string {
   return `prop_line_${Date.now()}_${lineCounter}`;
 }
 
+const ESCAPES: Record<string, string> = { t: '\t', n: '\n', r: '\r', f: '\f' };
+
+/** Decodes the escapes of a Java .properties key or value. */
+function unescapeProperty(text: string): string {
+  return text.replace(/\\(u[0-9a-fA-F]{4}|[\s\S]?)/g, (_, escape: string) =>
+    escape.length === 5 ? String.fromCharCode(parseInt(escape.slice(1), 16)) : (ESCAPES[escape] ?? escape),
+  );
+}
+
+function unicodeEscape(char: string): string {
+  return `\\u${char.charCodeAt(0).toString(16).padStart(4, '0').toUpperCase()}`;
+}
+
 /**
- * Parses raw .properties text line-by-line, preserving comments and blank lines.
+ * Escapes a value for writing. `=`, `:`, `#` and `!` are left alone because they
+ * are literal after the separator, and the panel reads RCON settings unescaped.
+ */
+function escapeValue(key: string, value: string): string {
+  const escaped = value
+    .replace(/\\/g, '\\\\')
+    .replace(/\n/g, '\\n')
+    .replace(/\r/g, '\\r')
+    .replace(/\t/g, '\\t')
+    .replace(/\f/g, '\\f')
+    .replace(/\p{Cc}/gu, unicodeEscape)
+    .replace(/^ /, '\\ ');
+  // Older servers read the file as ISO-8859-1, so MOTD symbols are kept ASCII.
+  return key === 'motd' ? escaped.replace(/[\u0080-\uffff]/g, unicodeEscape) : escaped;
+}
+
+function escapeKey(key: string): string {
+  return key.replace(/[\\=: ]/g, '\\$&').replace(/^[#!]/, '\\$&');
+}
+
+/**
+ * Converts MOTD designer output, which spells line breaks and symbols as `\n`
+ * and `\uXXXX`, into the decoded value it stands for.
+ */
+export function decodeDesignerValue(value: string): string {
+  return value.replace(/\\(n|u[0-9a-fA-F]{4})/g, (escape) => unescapeProperty(escape));
+}
+
+function continues(line: string): boolean {
+  return (/\\*$/.exec(line)?.[0].length ?? 0) % 2 === 1;
+}
+
+/**
+ * Parses raw .properties text, preserving comments, blank lines and line breaks.
  */
 export function parseProperties(raw: string): ParsedPropertyLine[] {
-  const lines = raw.split(/\r?\n/);
-  return lines.map((line) => {
-    const trimmed = line.trim();
+  const parts = raw.split(/(\r\n|\r|\n)/);
+  const lines: ParsedPropertyLine[] = [];
+  for (let i = 0; i < parts.length; i += 2) {
+    let text = parts[i];
+    let eol = parts[i + 1] ?? '';
+    const trimmed = text.trim();
     if (trimmed === '') {
-      return { id: nextId(), type: 'empty', raw: line };
+      lines.push({ id: nextId(), type: 'empty', raw: text, eol });
+      continue;
     }
     if (trimmed.startsWith('#') || trimmed.startsWith('!')) {
-      return { id: nextId(), type: 'comment', raw: line };
+      lines.push({ id: nextId(), type: 'comment', raw: text, eol });
+      continue;
     }
-    const eqIdx = line.indexOf('=');
-    if (eqIdx > 0) {
-      const key = line.slice(0, eqIdx).trim();
-      const value = line.slice(eqIdx + 1);
-      return { id: nextId(), type: 'property', key, value, raw: line };
+
+    let logical = text;
+    while (continues(logical) && i + 2 < parts.length) {
+      i += 2;
+      logical = logical.slice(0, -1) + parts[i].replace(/^[ \t\f]+/, '');
+      text += eol + parts[i];
+      eol = parts[i + 1] ?? '';
     }
-    // Line without an = sign, treat as comment or raw
-    return { id: nextId(), type: 'comment', raw: line };
-  });
+
+    const [, indentAndKey, separator] =
+      /^([ \t\f]*(?:\\.|[^\\=: \t\f])*)([ \t\f]*[=:]?[ \t\f]*)/.exec(logical)!;
+    const key = unescapeProperty(indentAndKey.replace(/^[ \t\f]+/, ''));
+    if (!key || !separator) {
+      lines.push({ id: nextId(), type: 'comment', raw: text, eol });
+      continue;
+    }
+    const prefix = indentAndKey + separator;
+    const value = unescapeProperty(logical.slice(prefix.length));
+    lines.push({ id: nextId(), type: 'property', key, value, raw: text, eol, prefix, original: { value, raw: text } });
+  }
+  return lines;
 }
 
 /**
  * Converts parsed property lines back to raw string format.
  */
 export function serializeProperties(lines: ParsedPropertyLine[]): string {
-  return lines.map((l) => {
-    if (l.type === 'property' && l.key !== undefined) {
-      return `${l.key}=${l.value ?? ''}`;
-    }
-    return l.raw;
-  }).join('\n');
+  return lines.map((line) => line.raw + line.eol).join('');
 }
 
 /**
@@ -508,27 +573,35 @@ export function updatePropertyInLines(
 ): ParsedPropertyLine[] {
   let found = false;
   const updated = lines.map((line) => {
-    if (line.type === 'property' && line.key === key) {
-      found = true;
-      return {
-        ...line,
-        value,
-        raw: `${key}=${value}`,
-      };
-    }
-    return line;
+    if (line.type !== 'property' || line.key !== key) return line;
+    found = true;
+    if (line.value === value) return line;
+    // Restoring the loaded value restores its exact spelling too.
+    if (line.original?.value === value) return { ...line, value, raw: line.original.raw };
+    let prefix = line.prefix ?? `${escapeKey(key)}=`;
+    if (!/[=:]/.test(prefix.slice(-3)) && /^[=:]/.test(value)) prefix += '\\';
+    return { ...line, value, raw: prefix + escapeValue(key, value) };
   });
+  if (found) return updated;
 
-  if (!found) {
-    updated.push({
-      id: nextId(),
-      type: 'property',
-      key,
-      value,
-      raw: `${key}=${value}`,
-    });
+  const eol = lines.find((line) => line.eol)?.eol ?? '\n';
+  const added: ParsedPropertyLine = {
+    id: nextId(),
+    type: 'property',
+    key,
+    value,
+    raw: `${escapeKey(key)}=${escapeValue(key, value)}`,
+    eol: '',
+  };
+  const last = updated[updated.length - 1];
+  if (!last) return [added];
+  // A file ending in a line break parses to a final empty line; stay above it.
+  if (last.type === 'empty' && last.raw === '' && last.eol === '') {
+    updated.splice(updated.length - 1, 0, { ...added, eol });
+  } else {
+    updated[updated.length - 1] = { ...last, eol };
+    updated.push(added);
   }
-
   return updated;
 }
 
