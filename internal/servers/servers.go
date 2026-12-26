@@ -1817,6 +1817,11 @@ func (s *Store) Export(ctx context.Context, id string, w io.Writer) error {
 	if fi, err := os.Stat(srcDir); err != nil || !fi.IsDir() {
 		return fmt.Errorf("server data directory %s is not accessible", srcDir)
 	}
+	root, err := storage.OpenServer(s.dataDir, id)
+	if err != nil {
+		return fmt.Errorf("open server directory: %w", err)
+	}
+	defer root.Close()
 
 	zw := zip.NewWriter(w)
 	manifestWriter, err := zw.Create(exportManifestName)
@@ -1834,7 +1839,9 @@ func (s *Store) Export(ctx context.Context, id string, w io.Writer) error {
 		_ = zw.Close()
 		return err
 	}
-	err = filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
+	// Server code controls the directory and may swap entries during the walk,
+	// so list and open everything beneath the server root.
+	err = fs.WalkDir(serverDirFS{root}, ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -1843,54 +1850,55 @@ func (s *Store) Export(ctx context.Context, id string, w io.Writer) error {
 			return ctx.Err()
 		default:
 		}
-		rel, err := filepath.Rel(srcDir, path)
-		if err != nil {
-			return err
-		}
-		if rel == "." || rel == exportManifestName {
+		if name == "." || name == exportManifestName {
 			return nil
 		}
 		// Export only regular files and directories, never symlinks or devices.
 		if !d.IsDir() && !d.Type().IsRegular() {
 			return nil
 		}
-
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		hdr, err := zip.FileInfoHeader(info)
-		if err != nil {
-			return err
-		}
-		hdr.Name = filepath.ToSlash(rel)
-		if d.IsDir() {
-			hdr.Name += "/"
-		} else {
-			hdr.Method = zip.Deflate
-		}
-		writer, err := zw.CreateHeader(hdr)
-		if err != nil {
-			return err
-		}
-		if !d.IsDir() {
-			f, err := os.Open(path)
-			if err != nil {
-				return err
-			}
-			_, err = io.Copy(writer, f)
-			_ = f.Close()
-			if err != nil {
-				return err
-			}
-		}
-		return nil
+		return exportEntry(zw, root, name, d.IsDir())
 	})
 	if err != nil {
 		_ = zw.Close()
 		return err
 	}
 	return zw.Close()
+}
+
+// exportEntry adds one walked directory or file to the archive. The header
+// describes what was actually opened, not what the listing saw earlier.
+func exportEntry(zw *zip.Writer, root *os.Root, name string, isDir bool) error {
+	var f *os.File
+	var info fs.FileInfo
+	var err error
+	if isDir {
+		if info, err = root.Lstat(name); err == nil && !info.IsDir() {
+			err = storage.ErrUnsafe
+		}
+	} else if f, err = storage.OpenListedRegular(root, name); err == nil {
+		defer f.Close()
+		info, err = f.Stat()
+	}
+	if err != nil {
+		return fmt.Errorf("export %s: %w", name, err)
+	}
+	hdr, err := zip.FileInfoHeader(info)
+	if err != nil {
+		return err
+	}
+	hdr.Name = name
+	if isDir {
+		hdr.Name += "/"
+	} else {
+		hdr.Method = zip.Deflate
+	}
+	writer, err := zw.CreateHeader(hdr)
+	if err != nil || isDir {
+		return err
+	}
+	_, err = io.Copy(writer, f)
+	return err
 }
 
 // Copy creates a duplicate of an existing server with the specified configuration

@@ -104,6 +104,13 @@ func OpenRegular(root *os.Root, name string) (*os.File, error) {
 	if err := Check(root, name); err != nil {
 		return nil, err
 	}
+	return OpenListedRegular(root, name)
+}
+
+// OpenListedRegular opens a name found by listing root. Unlike OpenRegular it
+// accepts names Clean rejects, such as ones containing a backslash. It never
+// leaves the root, follows a final link or blocks.
+func OpenListedRegular(root *os.Root, name string) (*os.File, error) {
 	f, err := openNonblocking(root, name)
 	if err != nil {
 		return nil, err
