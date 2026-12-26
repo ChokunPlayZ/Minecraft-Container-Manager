@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mcm-panel/mcm/internal/storage"
 )
 
 // ModManifest contains metadata extracted from a mod or plugin .jar archive.
@@ -40,8 +42,31 @@ var (
 
 // inspectModJar reads a jar archive and returns its SHA1 and manifest metadata.
 // Results are cached based on file path, modification time, and size.
+// It opens by host path, so it is only for jars no container can touch.
 func inspectModJar(filePath string) (ModManifest, error) {
-	fi, err := os.Stat(filePath)
+	f, err := os.Open(filePath)
+	if err != nil {
+		return ModManifest{}, err
+	}
+	defer f.Close()
+	return inspectModJarFile(f, filePath)
+}
+
+// inspectRootedModJar inspects a jar that server code can replace, opening it
+// beneath root. filePath is its host path, which keys the cache.
+func inspectRootedModJar(root *os.Root, name, filePath string) (ModManifest, error) {
+	f, err := storage.OpenRegular(root, name)
+	if err != nil {
+		return ModManifest{}, err
+	}
+	defer f.Close()
+	return inspectModJarFile(f, filePath)
+}
+
+// inspectModJarFile inspects an opened jar, so that its metadata, hash and
+// contents all come from the same file.
+func inspectModJarFile(f *os.File, filePath string) (ModManifest, error) {
+	fi, err := f.Stat()
 	if err != nil {
 		return ModManifest{}, err
 	}
@@ -55,7 +80,7 @@ func inspectModJar(filePath string) (ModManifest, error) {
 	}
 	manifestCacheMu.RUnlock()
 
-	manifest, err := readModJarManifest(filePath)
+	manifest, err := readModJarManifest(f, fi.Size(), filePath)
 	if err != nil {
 		return ModManifest{}, err
 	}
@@ -83,26 +108,20 @@ func inspectModJar(filePath string) (ModManifest, error) {
 	return manifest, nil
 }
 
-func readModJarManifest(filePath string) (ModManifest, error) {
+func readModJarManifest(f io.ReaderAt, size int64, filePath string) (ModManifest, error) {
 	manifest := ModManifest{}
 
 	// Compute SHA1
-	f, err := os.Open(filePath)
-	if err != nil {
-		return manifest, err
-	}
 	h := sha1.New()
-	if _, err := io.Copy(h, f); err == nil {
+	if _, err := io.Copy(h, io.NewSectionReader(f, 0, size)); err == nil {
 		manifest.SHA1 = hex.EncodeToString(h.Sum(nil))
 	}
-	f.Close()
 
 	// Open as zip archive
-	zr, err := zip.OpenReader(filePath)
+	zr, err := zip.NewReader(f, size)
 	if err != nil {
 		return manifest, err
 	}
-	defer zr.Close()
 
 	// 1. Fabric mod
 	if zf := findZipFile(zr, "fabric.mod.json"); zf != nil {
@@ -243,7 +262,7 @@ func finalizeManifest(manifest *ModManifest, filePath string) {
 	}
 }
 
-func findZipFile(zr *zip.ReadCloser, name string) *zip.File {
+func findZipFile(zr *zip.Reader, name string) *zip.File {
 	for _, f := range zr.File {
 		if strings.EqualFold(f.Name, name) {
 			return f

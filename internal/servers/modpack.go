@@ -1513,5 +1513,14 @@ func validatePackZIP(zr *zip.Reader) error {
 	return nil
 }
 func verifyPackHashes(ctx context.Context, file string, hashes map[string]string) error {
-	return verifyArtifactHashes(ctx, file, hashes)
+	f, err := os.Open(file)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	return verifyArtifactHashes(ctx, f, info.Size(), hashes)
 }
