@@ -17,7 +17,7 @@ func TestHangarCatalogPicksThePlatformAndVersionOfTheServer(t *testing.T) {
 			"PAPER":{"downloadUrl":"https://hangarcdn.papermc.io/paper.jar","fileInfo":{"name":"paper.jar"}},
 			"VELOCITY":{"downloadUrl":"https://hangarcdn.papermc.io/velocity.jar","fileInfo":{"name":"velocity.jar"}},
 			"WATERFALL":{"downloadUrl":"https://hangarcdn.papermc.io/waterfall.jar","fileInfo":{"name":"waterfall.jar"}}},
-		"platformDependencies":{"PAPER":["1.21"],"VELOCITY":["3.4"],"WATERFALL":["1.20","1.21.1"]}}]}`
+		"platformDependencies":{"PAPER":["1.21"],"VELOCITY":["3.4","4.0.0-SNAPSHOT"],"WATERFALL":["1.20","1.21.1"]}}]}`
 
 	for _, tc := range []struct {
 		name, serverType, version, want string
@@ -25,6 +25,7 @@ func TestHangarCatalogPicksThePlatformAndVersionOfTheServer(t *testing.T) {
 		{"paper exact", "paper", "1.21", "paper.jar"},
 		{"paper has no prefix matching", "paper", "1.21.1", ""},
 		{"velocity major.minor", "velocity", "3.4.0-SNAPSHOT", "velocity.jar"},
+		{"velocity exact snapshot", "velocity", "4.0.0-SNAPSHOT", "velocity.jar"},
 		{"velocity other release", "velocity", "3.3.0", ""},
 		{"waterfall full version", "waterfall", "1.21.1", "waterfall.jar"},
 		{"bungeecord non-numeric version", "bungeecord", "latest", "waterfall.jar"},

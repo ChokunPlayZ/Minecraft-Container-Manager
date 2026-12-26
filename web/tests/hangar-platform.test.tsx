@@ -52,6 +52,7 @@ describe('Hangar platforms', () => {
     expect(getHangarDownload(both, { server_type: 'bungeecord', version: 'latest' })?.fileInfo?.name).toBe('Chunky-WATERFALL.jar');
     expect(getHangarDownload(both, { server_type: 'velocity', version: '3.5.0-SNAPSHOT' })).toBeUndefined();
     expect(getHangarDownload(release({ PAPER: ['1.21.1'] }), velocity)).toBeUndefined();
+    expect(getHangarDownload(release({ VELOCITY: ['3.4.0-SNAPSHOT'] }), velocity)?.fileInfo?.name).toBe('Chunky-VELOCITY.jar');
 
     const paperJar: Mod[] = [{ name: 'Chunky', file: 'Chunky-PAPER.jar', enabled: true }];
     expect(isHangarVersionInstalled(release({ PAPER: [] }), paperJar, 'VELOCITY')).toBe(false);

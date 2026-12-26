@@ -264,8 +264,11 @@ func hangarSupportsVersion(platform string, supported []string, serverVersion st
 	if wanted == "" || len(supported) == 0 {
 		return true
 	}
+	if slices.Contains(supported, wanted) {
+		return true
+	}
 	if platform == "PAPER" {
-		return slices.Contains(supported, wanted)
+		return false
 	}
 	// A proxy has its own version numbers: Velocity reports "3.4.0-SNAPSHOT" where Hangar
 	// lists "3.4", and BungeeCord reports "latest", which there is nothing to compare with.

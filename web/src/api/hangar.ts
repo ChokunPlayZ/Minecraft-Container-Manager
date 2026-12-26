@@ -57,7 +57,8 @@ export function getHangarPlatform(serverType: ServerType): HangarPlatform {
 function supportsVersion(platform: HangarPlatform, supported: string[] | undefined, serverVersion?: string): boolean {
   const wanted = serverVersion?.trim();
   if (!wanted || !supported?.length) return true;
-  if (platform === 'PAPER') return supported.includes(wanted);
+  if (supported.includes(wanted)) return true;
+  if (platform === 'PAPER') return false;
   // A proxy has its own version numbers: Velocity reports "3.4.0-SNAPSHOT" where Hangar
   // lists "3.4", and BungeeCord reports "latest", which there is nothing to compare with.
   const numbered = /^(\d+\.\d+)(\.\d+)?/.exec(wanted);
