@@ -181,6 +181,18 @@ interface ModDownloadOptions {
   allowChannelSwitch?: boolean;
 }
 
+// CurseForge mixes loader, environment and Java names into a file's game versions.
+// Minecraft releases come back newest first, with snapshots only when there are none.
+export function curseForgeFileTargets(gameVersions: string[] = []) {
+  const newestFirst = (pattern: RegExp) =>
+    gameVersions.filter((v) => pattern.test(v)).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+  const releases = newestFirst(/^\d+\.\d+(\.\d+)?$/);
+  return {
+    minecraftVersions: releases.length > 0 ? releases : newestFirst(/^\d{2}w\d{2}[a-z]$/),
+    loaders: gameVersions.filter((v) => ['forge', 'fabric', 'neoforge', 'quilt'].includes(v.toLowerCase())),
+  };
+}
+
 export const api = {
   panelHealth: (signal: AbortSignal) => request<{ status: string }>('/healthz', { cache: 'no-store', signal }),
   listSchedules: (id: string) => request<{ schedules: ScheduledTask[]; default_timezone: string }>(`/api/servers/${id}/schedules`),

@@ -13,7 +13,7 @@ import {
   UploadCloud,
   X,
 } from 'lucide-react';
-import { api, ApiError, type CreateServerInput } from '../api/client';
+import { api, ApiError, curseForgeFileTargets, type CreateServerInput } from '../api/client';
 import type {
   CurseForgeMod,
   JavaRelease,
@@ -445,27 +445,25 @@ export function CreateServerDialog({
       if (files.length === 0) throw new Error('No files found for this modpack');
       const validFiles = files.filter((f) => !!f.downloadUrl);
       if (validFiles.length === 0) throw new Error('No direct download files found');
-      const first = validFiles[0];
+      const mappedVersions = validFiles.map((f) => {
+        const targets = curseForgeFileTargets(f.gameVersions);
+        return {
+          id: String(f.id),
+          name: f.displayName || f.fileName,
+          version_number: f.displayName || f.fileName,
+          game_versions: targets.minecraftVersions,
+          loaders: targets.loaders,
+          downloadUrl: f.downloadUrl || '',
+        };
+      });
+      const first = mappedVersions[0];
 
-      const l = (first.gameVersions?.find((v) =>
-        ['forge', 'fabric', 'neoforge', 'quilt'].includes(v.toLowerCase()),
-      ) || 'forge').toLowerCase();
-
+      const l = (first.loaders[0] || 'forge').toLowerCase();
       let detectedLoader: ServerType = 'forge';
       if (l === 'fabric' || l === 'quilt') detectedLoader = 'fabric';
       else if (l === 'neoforge') detectedLoader = 'neoforge';
-      else if (l === 'forge') detectedLoader = 'forge';
 
-      const mcVer = first.gameVersions?.find((v) => /^\d+\.\d+(\.\d+)?$/.test(v)) || '1.20.1';
-
-      const mappedVersions = validFiles.map((f) => ({
-        id: String(f.id),
-        name: f.displayName || f.fileName,
-        version_number: f.displayName || f.fileName,
-        game_versions: f.gameVersions || [],
-        loaders: [l],
-        downloadUrl: f.downloadUrl || '',
-      }));
+      const mcVer = first.game_versions[0] || '1.20.1';
 
       setSelectedPack({
         source: 'curseforge',
@@ -474,8 +472,8 @@ export function CreateServerDialog({
         icon_url: mod.logo?.thumbnailUrl,
         author: mod.authors?.[0]?.name,
         summary: mod.summary,
-        selectedVersion: String(first.id),
-        downloadUrl: first.downloadUrl || '',
+        selectedVersion: first.id,
+        downloadUrl: first.downloadUrl,
         minecraft_version: mcVer,
         loader: detectedLoader,
         loader_version: '',
@@ -583,14 +581,18 @@ export function CreateServerDialog({
           onCreated();
         }
       } catch (err) {
+        let msg = err instanceof ApiError ? err.detail : (err instanceof Error ? err.message : 'Failed to create server');
         if (createdServerId && (currentCreateMode === 'search-modpack' || currentCreateMode === 'modpack')) {
           try {
             await api.deleteServer(createdServerId);
-          } catch {
-            // ignore cleanup error
+          } catch (cleanupErr) {
+            const reason = cleanupErr instanceof Error ? cleanupErr.message : 'unknown error';
+            msg += ` The new server "${input.name}" could not be removed (${reason}). Delete it from the dashboard.`;
           }
+          onCreated();
+          // A successful dashboard refresh clears its error, so let one finish before reporting.
+          await api.listServers().catch(() => undefined);
         }
-        const msg = err instanceof ApiError ? err.detail : (err instanceof Error ? err.message : 'Failed to create server');
         if (onError) {
           onError(msg);
         } else {

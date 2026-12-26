@@ -11,7 +11,7 @@ import {
   Trash2,
   UploadCloud,
 } from 'lucide-react';
-import { api, ApiError } from '../api/client';
+import { api, ApiError, curseForgeFileTargets } from '../api/client';
 import {
   getCurseForgeFiles,
 } from '../api/curseforge';
@@ -101,18 +101,19 @@ export function ModpacksPanel({
         const files = await getCurseForgeFiles(Number(pack.project_id), { pageSize: 25 });
         const mapped = files
           .filter((f) => !!f.downloadUrl)
-          .map((f) => ({
-            id: String(f.id),
-            name: f.displayName || f.fileName,
-            version_number: f.displayName || f.fileName,
-            game_versions: f.gameVersions || [],
-            loaders: f.gameVersions?.filter((v) =>
-              ['forge', 'fabric', 'neoforge', 'quilt'].includes(v.toLowerCase())
-            ) || [],
-            release_type: f.releaseType === 1 ? 'release' : f.releaseType === 2 ? 'beta' : 'alpha',
-            date_published: f.fileDate,
-            downloadUrl: f.downloadUrl as string,
-          }));
+          .map((f) => {
+            const targets = curseForgeFileTargets(f.gameVersions);
+            return {
+              id: String(f.id),
+              name: f.displayName || f.fileName,
+              version_number: f.displayName || f.fileName,
+              game_versions: targets.minecraftVersions,
+              loaders: targets.loaders,
+              release_type: f.releaseType === 1 ? 'release' : f.releaseType === 2 ? 'beta' : 'alpha',
+              date_published: f.fileDate,
+              downloadUrl: f.downloadUrl as string,
+            };
+          });
         setPackVersions(mapped);
       } else {
         setPackVersions([]);

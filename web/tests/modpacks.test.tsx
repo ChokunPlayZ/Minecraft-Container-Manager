@@ -4,6 +4,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../src/api/client';
+import * as curseforge from '../src/api/curseforge';
 import type { InstalledModpack, ModpackManifest, Server } from '../src/api/types';
 import { ModpacksPanel } from '../src/components/modpacks-panel';
 import { ModpackInstallDialog } from '../src/components/modpack-install-dialog';
@@ -31,6 +32,26 @@ describe('ModpacksPanel Component', () => {
  clearRateLimitCache();
  document.cookie="mcm_csrf=test-csrf; path=/";
     vi.restoreAllMocks();
+  });
+
+  it('previews a CurseForge update with the file\'s Minecraft version and loader', async () => {
+    vi.spyOn(api, 'getInstalledModpack').mockResolvedValue({
+      installed: true,
+      modpack: {
+        name: 'Pack', version: 'Pack 1', format: 'curseforge', source: 'curseforge', project_id: '7',
+        minecraft_version: '1.19.2', loader: 'forge', installed_files: [],
+      } as unknown as InstalledModpack,
+    });
+    vi.spyOn(curseforge, 'getCurseForgeFiles').mockResolvedValue([
+      { id: 2, displayName: 'Pack 2', fileName: 'p.zip', downloadUrl: 'https://example.test/p.zip', releaseType: 1, gameVersions: ['Server', 'NeoForge', '1.21', '1.21.1'] },
+    ] as never);
+    const user = userEvent.setup();
+    render(<ModpacksPanel server={mockServer} />);
+    expect(await screen.findByText(/MC: 1\.21\.1, 1\.21 · NeoForge/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /^Update$/ }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog).toHaveTextContent('1.21.1');
+    expect(dialog).not.toHaveTextContent('Server NeoForge');
   });
 
   afterEach(() => {
