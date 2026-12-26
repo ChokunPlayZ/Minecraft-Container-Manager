@@ -1,7 +1,7 @@
 import { ServerDNSCard } from '../components/server-dns-card';
 import { usePermissions } from '../lib/auth';
 import { createFileRoute, Link, useBlocker, useNavigate } from '@tanstack/react-router';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -74,14 +74,26 @@ export const Route = createFileRoute('/servers/$id')({
 type ServerTab = 'console' | 'performance' | 'logs' | 'players' | 'files' | 'worlds' | 'mods' | 'backups' | 'schedules' | 'settings' | 'overview';
 
 export function ServerDetailRoute() {
+  const { id } = Route.useParams();
+  // A separate instance per server: one server's data, actions and late
+  // responses can never appear under another server's address.
+  return <ServerDetail key={id} id={id} />;
+}
+
+function ServerDetail({ id }: { id: string }) {
   const can = usePermissions();
   const { status: updateStatus } = useUpdateChecker();
-  const { id } = Route.useParams();
+  // Late completions must not navigate away from whatever replaced this page.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const search = Route.useSearch();
   const updateResult = updateStatus?.servers[id];
   const navigate = useNavigate();
   const [tab, setTab] = useState<ServerTab>(search.tab ?? 'console');
-  useEffect(() => { setTab(search.tab ?? 'console'); }, [id, search.tab]);
+  useEffect(() => { setTab(search.tab ?? 'console'); }, [search.tab]);
   const [server, setServer] = useState<Server | null>(null);
   const [statusState, setStatusState] = useState<ServerState | null>(null);
   const [statusStartedAt, setStatusStartedAt] = useState<string | null | undefined>(undefined);
@@ -205,7 +217,7 @@ export function ServerDetailRoute() {
     if (!confirmed) return;
     try {
       await api.deleteServer(server.id);
-      void navigate({ to: '/dashboard', replace: true });
+      if (mounted.current) void navigate({ to: '/dashboard', replace: true });
     } catch (err) {
       setError(err instanceof ApiError ? err.detail : 'Failed to delete server');
     }
@@ -646,19 +658,19 @@ export function ServerDetailRoute() {
           )}
 
           {effectiveTab === 'players' && (
-            <PlayersPanel server={{ ...server, state }} onNBTDirtyChange={setNBTDirty} />
+            <PlayersPanel key={server.id} server={{ ...server, state }} onNBTDirtyChange={setNBTDirty} />
           )}
 
           {effectiveTab === 'files' && (
-            <FileManager server={{ ...server, state }} onNBTDirtyChange={setNBTDirty} />
+            <FileManager key={server.id} server={{ ...server, state }} onNBTDirtyChange={setNBTDirty} />
           )}
 
           {effectiveTab === 'mods' && (
-            <ModsPanel server={server} />
+            <ModsPanel key={server.id} server={server} />
           )}
 
           {effectiveTab === 'backups' && (
-            <BackupsPanel server={server} />
+            <BackupsPanel key={server.id} server={server} />
           )}
 
           {effectiveTab === 'settings' && (
@@ -678,8 +690,9 @@ export function ServerDetailRoute() {
                   onRebuild={() => void handleRecreate()}
                   onDnsChanged={(addr) => setDnsAddress(addr)}
                 />}
-                {!can('servers.edit', id) && can('dns.read', id) && <ServerDNSCard server={server} onDnsChanged={setDnsAddress} />}
+                {!can('servers.edit', id) && can('dns.read', id) && <ServerDNSCard key={server.id} server={server} onDnsChanged={setDnsAddress} />}
                 {can('servers.rebuild', id) && <InstallPanel
+                  key={server.id}
                   serverId={server.id}
                   serverType={server.server_type}
                   onInstalled={loadServer}
@@ -687,7 +700,7 @@ export function ServerDetailRoute() {
               </div>
 
               <div className="pt-2">
-                {can('files.read', id) && <PropertiesEditor server={server} />}
+                {can('files.read', id) && <PropertiesEditor key={server.id} server={server} />}
               </div>
             </div>
           )}
@@ -699,7 +712,7 @@ export function ServerDetailRoute() {
               open={copyDialogOpen}
               onClose={() => setCopyDialogOpen(false)}
               onCopied={(newServer) => {
-                void navigate({ to: '/servers/$id', params: { id: newServer.id } });
+                if (mounted.current) void navigate({ to: '/servers/$id', params: { id: newServer.id } });
               }}
             />
           )}
