@@ -97,6 +97,24 @@ func TestCopySkipsLinksAndSpecialFiles(t *testing.T) {
 	}
 }
 
+func TestCopyKeepsNamesWithBackslashes(t *testing.T) {
+	s, id := newCopySource(t)
+	name := filepath.Join("plugins", `a\b.yml`)
+	if err := os.Mkdir(filepath.Join(s.dataPath(id), "plugins"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.dataPath(id), name), []byte("data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := s.Copy(context.Background(), id, CopyInput{Name: "copy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(s.dataPath(srv.ID), name)); err != nil || string(got) != "data" {
+		t.Fatalf("copied file = %q, %v", got, err)
+	}
+}
+
 func TestCopySkipsFIFO(t *testing.T) {
 	s, id := newCopySource(t)
 	if err := syscall.Mkfifo(filepath.Join(s.dataPath(id), "pipe"), 0o600); err != nil {

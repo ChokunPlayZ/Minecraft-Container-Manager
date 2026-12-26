@@ -2123,7 +2123,7 @@ func (s *Store) copyServerFiles(ctx context.Context, srcID, dstID string, in Cop
 }
 
 func copyServerFile(ctx context.Context, src, dst *os.Root, name string) error {
-	in, err := storage.OpenRegular(src, name)
+	in, err := storage.OpenListedRegular(src, name)
 	if err != nil {
 		return fmt.Errorf("open %s: %w", name, err)
 	}
