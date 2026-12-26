@@ -161,7 +161,8 @@ export async function resolveModrinthDependencies(
       visitedProjects.add(project.slug.toLowerCase());
 
       // Check if project is already installed
-      const existingMod = findInstalledMod(project, installedMods, hashProjectMap);
+      // The catalog ID is what installed jars and SHA-1 lookups are recorded under.
+      const existingMod = findInstalledMod({ ...project, project_id: project.id }, installedMods, hashProjectMap);
       const isAlreadyInstalled =
         Boolean(existingMod) ||
         Boolean(installedIds?.has(project.id)) ||

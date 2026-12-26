@@ -22,7 +22,6 @@ import {
   getCurseForgeDownloadUrl,
   getCurseForgeFiles,
   getCurseForgeLoaderType,
-  isCurseForgeModInstalled,
   searchCurseForge,
 } from '../api/curseforge';
 import { extractModId, formatCount, formatFileSize } from '../api/modrinth';
@@ -45,6 +44,7 @@ import {
 } from '../api/mod-dependencies';
 import { PluginCard, PluginEmptyState, PluginGridSkeleton } from './plugin-card';
 import { useModal } from './ui/modal';
+import { useInstalledMods } from '../lib/use-installed-mods';
 import { usePermissions } from '../lib/auth';
 import { useCurseForgeSettings } from '../lib/curseforge';
 import { CurseForgeSettings } from './curseforge-settings';
@@ -70,12 +70,13 @@ function installedChannel(mod: Mod | undefined, versions: CurseForgeFile[]): str
 
 export function CurseForgeBrowser({
   server,
-  installedMods,
+  installedMods: reportedMods,
   updates,
   onOpenPicker,
   onModInstalled,
   onModDeleted,
 }: CurseForgeBrowserProps) {
+  const { installedMods, recordInstalled, forgetInstalled } = useInstalledMods(reportedMods);
   const can = usePermissions();
   const { settings: curseForgeSettings, loading: loadingSettings, error: settingsError, refresh: refreshSettings } = useCurseForgeSettings();
   const configured = curseForgeSettings?.configured ?? false;
@@ -93,7 +94,6 @@ export function CurseForgeBrowser({
   const [error, setError] = useState<string | null>(null);
 
   const [installingId, setInstallingId] = useState<number | string | null>(null);
-  const [installedSlugs, setInstalledSlugs] = useState<Set<string>>(new Set());
   const [notification, setNotification] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
   // Version picker modal
@@ -233,7 +233,6 @@ export function CurseForgeBrowser({
     build: { releaseType: string; versionId: string; allowChannelSwitch?: boolean };
     modId?: number | string;
     modSlug?: string;
-    modName?: string;
   } | null>(null);
 
   const [dependencyPrompt, setDependencyPrompt] = useState<{
@@ -289,7 +288,6 @@ export function CurseForgeBrowser({
     title: string,
     modId?: number | string,
     modSlug?: string,
-    modName?: string,
     build?: { releaseType: string; versionId: string; allowChannelSwitch?: boolean },
     deleteOldMod?: Mod,
   ) {
@@ -309,20 +307,15 @@ export function CurseForgeBrowser({
           ...build,
         },
       );
+      recordInstalled(installed, {
+        provider: 'curseforge',
+        projectId: modId !== undefined ? String(modId) : undefined,
+        projectSlug: modSlug,
+      });
       onModInstalled(installed);
       if (deleteOldMod && deleteOldMod.file !== installed.file) {
+        forgetInstalled(deleteOldMod.file);
         onModDeleted?.(deleteOldMod.name);
-      }
-
-      if (modSlug || modName) {
-        setInstalledSlugs(
-          (prev) =>
-            new Set([
-              ...prev,
-              ...(modSlug ? [modSlug] : []),
-              ...(modName ? [modName.toLowerCase()] : []),
-            ]),
-        );
       }
       setNotification({
         type: 'success',
@@ -354,15 +347,8 @@ export function CurseForgeBrowser({
 
     try {
       await api.deleteMod(server.id, mod.name);
+      forgetInstalled(mod.file);
       onModDeleted?.(mod.name);
-      if (selectedMod) {
-        setInstalledSlugs((prev) => {
-          const next = new Set(prev);
-          next.delete(selectedMod.slug);
-          next.delete(selectedMod.name.toLowerCase());
-          return next;
-        });
-      }
       setNotification({
         type: 'success',
         text: `Deleted ${mod.file} from server`,
@@ -409,12 +395,15 @@ export function CurseForgeBrowser({
         },
       );
 
+      recordInstalled(downloadedPrimary, {
+        provider: 'curseforge',
+        projectId: primaryMod.modId !== undefined ? String(primaryMod.modId) : undefined,
+        projectSlug: primaryMod.modSlug,
+      });
       onModInstalled(downloadedPrimary);
       if (primaryExistingMod && primaryExistingMod.file !== downloadedPrimary.file) {
+        forgetInstalled(primaryExistingMod.file);
         onModDeleted?.(primaryExistingMod.name);
-      }
-      if (primaryMod.modSlug) {
-        setInstalledSlugs((prev) => new Set([...prev, primaryMod.modSlug!, primaryMod.title.toLowerCase()]));
       }
 
       // 2. Install each selected dependency
@@ -447,11 +436,12 @@ export function CurseForgeBrowser({
           },
         );
 
+        recordInstalled(downloadedDep, { provider: 'curseforge', projectId: dep.id, projectSlug: dep.slug });
         onModInstalled(downloadedDep);
         if (depExistingMod && depExistingMod.file !== downloadedDep.file) {
+          forgetInstalled(depExistingMod.file);
           onModDeleted?.(depExistingMod.name);
         }
-        setInstalledSlugs((prev) => new Set([...prev, dep.slug, dep.title.toLowerCase()]));
       }
 
       setNotification({
@@ -516,7 +506,6 @@ export function CurseForgeBrowser({
             gameVersion: server.version,
             modLoaderType: loaderType,
             installedMods,
-            installedSlugs,
           });
 
           if (resolution.missingCount > 0) {
@@ -553,12 +542,11 @@ export function CurseForgeBrowser({
           targetFilename: targetFile.fileName,
           modId: mod.id,
           modSlug: mod.slug,
-          modName: mod.name,
         });
         return;
       }
 
-      await executeInstall(downloadUrl, targetFile.fileName, mod.name, mod.id, mod.slug, mod.name, build);
+      await executeInstall(downloadUrl, targetFile.fileName, mod.name, mod.id, mod.slug, build);
     } catch (err: unknown) {
       setNotification({
         type: 'error',
@@ -593,7 +581,6 @@ export function CurseForgeBrowser({
             gameVersion: server.version,
             modLoaderType: loaderType,
             installedMods,
-            installedSlugs,
           });
 
           if (resolution.missingCount > 0) {
@@ -631,12 +618,11 @@ export function CurseForgeBrowser({
           targetFilename: file.fileName,
           modId: selectedMod.id,
           modSlug: selectedMod.slug,
-          modName: selectedMod.name,
         });
         return;
       }
 
-      await executeInstall(downloadUrl, file.fileName, modName, selectedMod.id, selectedMod.slug, selectedMod.name, build, switching ? selectedInstalled : undefined);
+      await executeInstall(downloadUrl, file.fileName, modName, selectedMod.id, selectedMod.slug, build, switching ? selectedInstalled : undefined);
     } catch (err: unknown) {
       setNotification({
         type: 'error',
@@ -644,13 +630,6 @@ export function CurseForgeBrowser({
       });
       setInstallingId(null);
     }
-  }
-
-  function checkInstalled(mod: CurseForgeMod): boolean {
-    if (installedSlugs.has(mod.slug) || installedSlugs.has(mod.name.toLowerCase())) {
-      return true;
-    }
-    return isCurseForgeModInstalled(mod, installedMods);
   }
 
   if (loadingSettings) {
@@ -696,7 +675,6 @@ export function CurseForgeBrowser({
                 targetFilename: primaryMod.filename,
                 modId: primaryMod.modId,
                 modSlug: primaryMod.modSlug,
-                modName: primaryMod.modName,
               });
               return;
             }
@@ -706,7 +684,6 @@ export function CurseForgeBrowser({
               primaryMod.title,
               primaryMod.modId,
               primaryMod.modSlug,
-              primaryMod.modName,
               primaryMod.build,
               existingMod,
             );
@@ -732,7 +709,6 @@ export function CurseForgeBrowser({
               updatePrompt.projectTitle,
               updatePrompt.modId,
               updatePrompt.modSlug,
-              updatePrompt.modName,
               updatePrompt.build,
               updatePrompt.existingMod,
             )
@@ -744,7 +720,6 @@ export function CurseForgeBrowser({
               updatePrompt.projectTitle,
               updatePrompt.modId,
               updatePrompt.modSlug,
-              updatePrompt.modName,
               updatePrompt.build,
             )
           }
@@ -889,8 +864,8 @@ export function CurseForgeBrowser({
       {!loading && results.length > 0 && (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {results.map((mod) => {
-            const isInstalled = checkInstalled(mod);
             const installedMod = findInstalledCurseForgeMod(mod, installedMods);
+            const isInstalled = Boolean(installedMod);
             const isInstalling = installingId === mod.id || installingId === mod.slug;
             const logoUrl = mod.logo?.thumbnailUrl || mod.logo?.url;
             const updateInfo = installedMod ? updates?.[installedMod.name] : undefined;

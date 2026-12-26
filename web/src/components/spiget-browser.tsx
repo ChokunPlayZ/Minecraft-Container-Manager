@@ -22,7 +22,6 @@ import {
   getSpigetIconUrl,
   getSpigetSafeFilename,
   getSpigetVersions,
-  isSpigetResourceInstalled,
   searchSpiget,
   SPIGET_SORT_OPTIONS,
 } from '../api/spiget';
@@ -39,6 +38,7 @@ import { Input } from './ui/input';
 import { ModUpdateDialog } from './mod-update-dialog';
 import { PluginCard, PluginEmptyState, PluginGridSkeleton } from './plugin-card';
 import { useModal } from './ui/modal';
+import { useInstalledMods } from '../lib/use-installed-mods';
 
 interface SpigetBrowserProps {
   server: Server;
@@ -63,12 +63,13 @@ function installedChannel(mod: Mod | undefined, versions: SpigetVersion[]): stri
 
 export function SpigetBrowser({
   server,
-  installedMods,
+  installedMods: reportedMods,
   updates,
   onOpenPicker,
   onModInstalled,
   onModDeleted,
 }: SpigetBrowserProps) {
+  const { installedMods, recordInstalled, forgetInstalled } = useInstalledMods(reportedMods);
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<'-downloads' | '-rating' | '-releaseDate' | '-updateDate'>('-downloads');
 
@@ -79,7 +80,6 @@ export function SpigetBrowser({
   const [error, setError] = useState<string | null>(null);
 
   const [installingId, setInstallingId] = useState<number | null>(null);
-  const [installedIds, setInstalledIds] = useState<Set<number>>(new Set());
   const [notification, setNotification] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
   // Version picker dialog
@@ -249,13 +249,15 @@ export function SpigetBrowser({
         provider: 'spiget',
           ...build,
       });
+      recordInstalled(mod, {
+        provider: 'spiget',
+        projectId: resourceId !== undefined ? String(resourceId) : undefined,
+        projectSlug: title,
+      });
       onModInstalled(mod);
       if (deleteOldMod && deleteOldMod.file !== mod.file) {
+        forgetInstalled(deleteOldMod.file);
         onModDeleted?.(deleteOldMod.name);
-      }
-
-      if (resourceId !== undefined) {
-        setInstalledIds((prev) => new Set([...prev, resourceId]));
       }
 
       setNotification({
@@ -288,14 +290,8 @@ export function SpigetBrowser({
 
     try {
       await api.deleteMod(server.id, mod.name);
+      forgetInstalled(mod.file);
       onModDeleted?.(mod.name);
-      if (selectedResource) {
-        setInstalledIds((prev) => {
-          const next = new Set(prev);
-          next.delete(selectedResource.id);
-          return next;
-        });
-      }
       setNotification({
         type: 'success',
         text: `Deleted ${mod.file} from server`,
@@ -341,13 +337,6 @@ export function SpigetBrowser({
     } catch (err: unknown) {
       setNotification({ type: 'error', text: err instanceof Error ? err.message : 'Download failed' });
     }
-  }
-
-  function checkInstalled(resource: SpigetResource): boolean {
-    if (installedIds.has(resource.id)) {
-      return true;
-    }
-    return isSpigetResourceInstalled(resource, installedMods);
   }
 
   return (
@@ -502,7 +491,7 @@ export function SpigetBrowser({
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {results.map((res) => {
             const installedMod = findInstalledSpigetResource(res, installedMods);
-            const isInstalled = Boolean(installedMod) || checkInstalled(res);
+            const isInstalled = Boolean(installedMod);
             const isInstalling = installingId === res.id;
             const iconUrl = getSpigetIconUrl(res);
             const updateInfo = installedMod ? updates?.[installedMod.name] : undefined;

@@ -201,7 +201,7 @@ export function findInstalledHangarProject(
 
   // 1. Exact catalog project match
   for (const m of installedMods) {
-    if (m.project_slug && m.project_slug.toLowerCase() === targetSlug) {
+    if (m.project_slug && m.project_slug.toLowerCase().replace(/_/g, '-') === targetSlug) {
       return m;
     }
   }

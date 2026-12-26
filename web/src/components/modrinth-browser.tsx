@@ -30,7 +30,6 @@ import {
   getLoaderLabel,
   getServerLoaders,
   getProjectVersions,
-  isModInstalled,
   isVersionFileInstalled,
   lookupModrinthVersionFiles,
   searchModrinth,
@@ -54,6 +53,7 @@ import {
 } from '../api/mod-dependencies';
 import { PluginCard, PluginEmptyState, PluginGridSkeleton } from './plugin-card';
 import { useModal } from './ui/modal';
+import { useInstalledMods } from '../lib/use-installed-mods';
 
 const CATEGORIES = [
   { id: 'all', label: 'All' },
@@ -97,12 +97,13 @@ function installedChannel(mod: Mod | undefined, versions: ModrinthVersion[]): st
 
 export function ModrinthBrowser({
   server,
-  installedMods,
+  installedMods: reportedMods,
   updates,
   onOpenPicker,
   onModInstalled,
   onModDeleted,
 }: ModrinthBrowserProps) {
+  const { installedMods, recordInstalled, forgetInstalled } = useInstalledMods(reportedMods);
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('all');
   const [sort, setSort] = useState<'downloads' | 'relevance' | 'follows' | 'updated' | 'newest'>('downloads');
@@ -122,14 +123,12 @@ export function ModrinthBrowser({
 
   // Installation state
   const [installingId, setInstallingId] = useState<string | null>(null);
-  const [installedIds, setInstalledIds] = useState<Set<string>>(new Set());
-  const [installedFiles, setInstalledFiles] = useState<Set<string>>(new Set());
   const [hashProjectMap, setHashProjectMap] = useState<Map<string, string>>(new Map());
   const [notification, setNotification] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
   // Batch query Modrinth for installed mod SHA1 hashes
   useEffect(() => {
-    const hashes = installedMods
+    const hashes = reportedMods
       .map((m) => m.sha1)
       .filter((h): h is string => Boolean(h && h.length > 0));
 
@@ -142,15 +141,10 @@ export function ModrinthBrowser({
       .then((data) => {
         if (!isMounted) return;
         const newMap = new Map<string, string>();
-        const newProjectIds = new Set<string>();
         for (const [hash, ver] of Object.entries(data)) {
-          if (ver.project_id) {
-            newMap.set(hash, ver.project_id);
-            newProjectIds.add(ver.project_id);
-          }
+          if (ver.project_id) newMap.set(hash, ver.project_id);
         }
         setHashProjectMap(newMap);
-        setInstalledIds((prev) => new Set([...prev, ...newProjectIds]));
       })
       .catch(() => {
         // network error / offline - fallback works seamlessly
@@ -160,7 +154,7 @@ export function ModrinthBrowser({
       isMounted = false;
       controller.abort();
     };
-  }, [installedMods]);
+  }, [reportedMods]);
 
   // Project details & versions dialog
   const [selectedProject, setSelectedProject] = useState<ModrinthSearchHit | null>(null);
@@ -407,28 +401,12 @@ export function ModrinthBrowser({
       const mod = await api.downloadMod(server.id, url, filename, deleteOldMod?.file, {
         projectId, projectSlug, provider: 'modrinth', ...build,
       });
+      recordInstalled(mod, { provider: 'modrinth', projectId, projectSlug });
       onModInstalled(mod);
       if (deleteOldMod && deleteOldMod.file !== mod.file) {
+        forgetInstalled(deleteOldMod.file);
         onModDeleted?.(deleteOldMod.name);
-        setInstalledFiles((prev) => {
-          const next = new Set(prev);
-          next.delete(deleteOldMod.file.toLowerCase());
-          next.delete(`${deleteOldMod.file.toLowerCase()}.disabled`);
-          return next;
-        });
       }
-
-      if (projectId || projectSlug) {
-        setInstalledIds(
-          (prev) =>
-            new Set([
-              ...prev,
-              ...(projectId ? [projectId] : []),
-              ...(projectSlug ? [projectSlug] : []),
-            ]),
-        );
-      }
-      setInstalledFiles((prev) => new Set([...prev, filename.toLowerCase()]));
       setNotification({
         type: 'success',
         text: deleteOldMod
@@ -459,21 +437,8 @@ export function ModrinthBrowser({
 
     try {
       await api.deleteMod(server.id, mod.name);
+      forgetInstalled(mod.file);
       onModDeleted?.(mod.name);
-      setInstalledFiles((prev) => {
-        const next = new Set(prev);
-        next.delete(mod.file.toLowerCase());
-        next.delete(`${mod.file.toLowerCase()}.disabled`);
-        return next;
-      });
-      if (selectedProject) {
-        setInstalledIds((prev) => {
-          const next = new Set(prev);
-          next.delete(selectedProject.project_id);
-          next.delete(selectedProject.slug);
-          return next;
-        });
-      }
       setNotification({
         type: 'success',
         text: `Deleted ${mod.file} from server`,
@@ -524,25 +489,15 @@ export function ModrinthBrowser({
             { projectId: primaryMod.projectId, projectSlug: primaryMod.projectSlug, provider: 'modrinth', ...primaryMod.build },
           );
 
+      recordInstalled(downloadedPrimary, {
+        provider: 'modrinth',
+        projectId: primaryMod.projectId,
+        projectSlug: primaryMod.projectSlug,
+      });
       onModInstalled(downloadedPrimary);
       if (primaryExistingMod && primaryExistingMod.file !== downloadedPrimary.file) {
+        forgetInstalled(primaryExistingMod.file);
         onModDeleted?.(primaryExistingMod.name);
-        setInstalledFiles((prev) => {
-          const next = new Set(prev);
-          next.delete(primaryExistingMod.file.toLowerCase());
-          next.delete(`${primaryExistingMod.file.toLowerCase()}.disabled`);
-          return next;
-        });
-      }
-
-      setInstalledFiles((prev) => new Set([...prev, primaryMod.filename.toLowerCase()]));
-      if (primaryMod.projectId || primaryMod.projectSlug) {
-        setInstalledIds((prev) => {
-          const next = new Set(prev);
-          if (primaryMod.projectId) next.add(primaryMod.projectId);
-          if (primaryMod.projectSlug) next.add(primaryMod.projectSlug);
-          return next;
-        });
       }
 
       // 2. Install each selected dependency
@@ -578,24 +533,12 @@ export function ModrinthBrowser({
               { projectId: dep.id, projectSlug: dep.slug, provider: 'modrinth', releaseType: dep.releaseType, versionId: dep.versionId },
             );
 
+        recordInstalled(downloadedDep, { provider: 'modrinth', projectId: dep.id, projectSlug: dep.slug });
         onModInstalled(downloadedDep);
         if (depExistingMod && depExistingMod.file !== downloadedDep.file) {
+          forgetInstalled(depExistingMod.file);
           onModDeleted?.(depExistingMod.name);
-          setInstalledFiles((prev) => {
-            const next = new Set(prev);
-            next.delete(depExistingMod.file.toLowerCase());
-            next.delete(`${depExistingMod.file.toLowerCase()}.disabled`);
-            return next;
-          });
         }
-
-        setInstalledFiles((prev) => new Set([...prev, dep.filename!.toLowerCase()]));
-        setInstalledIds((prev) => {
-          const next = new Set(prev);
-          next.add(dep.id);
-          next.add(dep.slug);
-          return next;
-        });
       }
 
       setNotification({
@@ -659,7 +602,6 @@ export function ModrinthBrowser({
             serverVersion: activeVersion,
             installedMods,
             hashProjectMap,
-            installedIds,
           });
 
           if (resolution.missingCount > 0) {
@@ -736,7 +678,6 @@ export function ModrinthBrowser({
           serverVersion: activeVersion,
           installedMods,
           hashProjectMap,
-          installedIds,
         });
 
         if (resolution.missingCount > 0) {
@@ -784,13 +725,6 @@ export function ModrinthBrowser({
       build,
       switching ? selectedInstalled : undefined,
     );
-  }
-
-  function checkInstalled(project: ModrinthSearchHit): boolean {
-    if (installedIds.has(project.project_id) || installedIds.has(project.slug)) {
-      return true;
-    }
-    return isModInstalled(project, installedMods, hashProjectMap);
   }
 
   return (
@@ -1120,7 +1054,7 @@ export function ModrinthBrowser({
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {results.map((project) => {
             const installedMod = findInstalledMod(project, installedMods, hashProjectMap);
-            const isInstalled = Boolean(installedMod) || checkInstalled(project);
+            const isInstalled = Boolean(installedMod);
             const isInstalling = installingId === project.project_id;
             const isClientOnly = project.server_side === 'unsupported';
             const isServerOnly =
@@ -1405,7 +1339,6 @@ export function ModrinthBrowser({
                       if (!primaryFile) return null;
                       const isDownloadingThis = installingId === primaryFile.url;
                       const isThisFileInstalled =
-                        installedFiles.has(primaryFile.filename.toLowerCase()) ||
                         isVersionFileInstalled(primaryFile, installedMods);
 
                       return (
