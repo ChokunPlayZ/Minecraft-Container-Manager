@@ -67,11 +67,18 @@ function LoginRoute() {
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
+    // Authenticator apps often show the code as two groups of three digits.
+    const totpCode = needsCode ? code.replace(/\s/g, '') : undefined;
+    if (totpCode === '') {
+      // The server would read an empty code as the first step and just ask again.
+      setError('Enter the 6-digit code from your authenticator app.');
+      codeInput.current?.focus();
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
-      // Authenticator apps often show the code as two groups of three digits.
-      const result = await api.login(email, password, needsCode ? code.replace(/\s/g, '') : undefined);
+      const result = await api.login(email, password, totpCode);
       if ('2fa_required' in result) {
         setNeedsCode(true);
         return;

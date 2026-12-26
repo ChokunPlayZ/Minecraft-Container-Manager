@@ -94,6 +94,17 @@ describe('Two-factor sign-in', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(setAuthenticated).not.toHaveBeenCalled();
   });
+
+  it('explains a blank code instead of sending it', async () => {
+    const user = userEvent.setup();
+    const login = vi.spyOn(api, 'login').mockResolvedValue({ '2fa_required': true });
+    renderLogin();
+    await submitPassword(user);
+    await user.type(await screen.findByLabelText('6-digit code'), '   ');
+    await user.click(screen.getByRole('button', { name: 'Verify code' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Enter the 6-digit code');
+    expect(login).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('api.login', () => {
