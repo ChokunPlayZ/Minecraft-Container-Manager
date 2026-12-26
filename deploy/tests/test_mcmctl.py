@@ -367,6 +367,81 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual((backup / 'mcm.env').read_bytes(), original)
         self.assertEqual((backup / 'database').read_text(), 'previous database')
 
+    def test_failed_unattended_reinstall_leaves_settings_and_panel_untouched(self):
+        self.run_manager('install')
+        original = self.config.read_bytes()
+        unit = self.unit.read_bytes()
+        changes = ('--panel', 'container', '--port', '9090', '--data-dir', str(self.root / 'new data'))
+        for failure in ({'MCM_TEST_BUILD_FAIL': '1'}, {'MCM_TEST_COPY_FAIL': '1'}):
+            with self.subTest(failure=failure):
+                self.clear_calls()
+                result = self.run_manager('install', '--non-interactive', *changes, ok=False, **failure)
+                self.assertEqual(self.config.read_bytes(), original)
+                self.assertEqual(self.unit.read_bytes(), unit)
+                self.assertFalse(list(self.config.parent.glob('.setup.*')))
+                self.assertNotIn(['systemctl', '--user', 'stop', 'mcm.service'], self.calls())
+                self.assertTrue((self.root / 'active').exists())
+                self.assertNotIn('No settings were saved', result.stdout + result.stderr)
+
+    def test_failure_after_stopping_the_panel_restarts_it_with_old_settings(self):
+        self.run_manager('install')
+        original = self.config.read_bytes()
+        cp = self.stubbin / 'cp'
+        for name, target in (('snapshot', '*/backups/update-*/mcm.env'), ('publish', '*/backups/config-*/mcm.env')):
+            with self.subTest(failure=name):
+                cp.write_text('#!/bin/sh\nfor last; do :; done\ncase "$last" in ' + target +
+                              ') exit 1 ;; esac\nexec "' + shutil.which('cp') + '" "$@"\n')
+                cp.chmod(0o755)
+                self.clear_calls()
+                self.run_manager('install', '--port', '9090', ok=False)
+                self.assertEqual(self.config.read_bytes(), original)
+                self.assertIn(['systemctl', '--user', 'stop', 'mcm.service'], self.calls())
+                self.assertTrue((self.root / 'active').exists())
+                self.assertFalse(list(self.config.parent.glob('.setup.*')))
+
+    def test_unattended_reinstall_snapshot_and_rollback_restore_previous_set(self):
+        self.run_manager('install')
+        original = self.config.read_bytes()
+        unit = self.unit.read_bytes()
+        database = self.root / 'data/mcm/mcm.db'
+        database.write_text('previous database')
+        new_data = self.root / 'new data'
+        new_data.mkdir()
+        (new_data / 'mcm.db').write_text('other database')
+        result = self.run_manager('install', '--non-interactive', '--panel', 'container',
+                                  '--port', '9090', '--data-dir', str(new_data))
+        self.assertNotIn('.setup.', result.stdout + result.stderr + self.unit.read_text())
+        self.assertIn('EnvironmentFile=' + str(self.config) + '\n', self.unit.read_text())
+        self.assertIn('MCM_ADDR=:9090\n', self.config.read_text())
+        self.assertFalse(list(self.config.parent.glob('.setup.*')))
+        backup = Path((self.config.parent / 'last-backup').read_text().strip())
+        self.assertEqual((backup / 'mcm.env').read_bytes(), original)
+        self.assertEqual((backup / 'database').read_text(), 'previous database')
+        self.assertEqual((backup / 'database-path').read_text().strip(), str(database))
+        database.write_text('changed since the backup')
+        self.run_manager('rollback')
+        self.assertEqual(self.config.read_bytes(), original)
+        self.assertEqual(self.unit.read_bytes(), unit)
+        self.assertEqual(database.read_text(), 'previous database')
+        self.assertEqual((new_data / 'mcm.db').read_text(), 'other database')
+
+    def test_unchanged_unattended_reinstall_keeps_settings_without_a_backup(self):
+        data = str(self.root / 'worlds')
+        flags = ('--runtime', 'podman', '--panel', 'host', '--port', '9090', '--data-dir', data)
+        self.run_manager('install', *flags)
+        self.config.write_text(self.config.read_text() + 'CUSTOM_SETTING=keep-me\n')
+        original = self.config.read_bytes()
+        result = self.run_manager('install', '--non-interactive', *flags)
+        self.assertEqual(self.config.read_bytes(), original)
+        self.assertNotIn('Previous settings saved', result.stdout)
+        self.assertFalse(list((self.config.parent / 'backups').glob('config-*')))
+
+    def test_failed_fresh_unattended_install_saves_no_settings(self):
+        result = self.run_manager('install', '--non-interactive', ok=False, MCM_TEST_BUILD_FAIL='1')
+        self.assertFalse(self.config.exists())
+        self.assertFalse(list(self.config.parent.glob('.setup.*')))
+        self.assertNotIn('.setup.', result.stdout + result.stderr)
+
     def test_guided_reinstall_refuses_engine_switch(self):
         self.run_manager('install', '--runtime', 'docker')
         result = self.run_manager('install', '--interactive', input_text=self.wizard_answers(runtime='podman\ndocker'))
@@ -879,6 +954,7 @@ class ManagerTests(unittest.TestCase):
                 self.assertIn('Cannot write the SQLite database at ' + str(database), result.stderr)
                 self.assertIn('leave MCM_DB_PATH empty', result.stderr)
                 self.assertIn(str(self.config), result.stderr)
+                self.assertNotIn('.setup.', result.stderr)
                 self.assertFalse(any(call[:2] == ['podman', 'build'] for call in self.calls()))
                 self.assertNotIn(['systemctl', '--user', 'start', 'mcm.service'], self.calls())
                 self.assertEqual(database.read_text(), 'existing database')

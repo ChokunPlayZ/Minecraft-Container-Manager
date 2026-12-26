@@ -107,8 +107,10 @@ Press Enter to keep the displayed value, use `-` to clear an optional value,
 or type `:cancel` at any prompt to cancel. Ctrl+C or input ending before saving
 also discards the draft. Invalid answers prompt again. Secrets are hidden
 during terminal input and in the review. Existing settings, comments, custom
-entries, and the session secret are preserved unless edited. A guided reinstall
-keeps the saved configuration and running panel intact if the build fails.
+entries, and the session secret are preserved unless edited. A reinstall, guided
+or unattended, saves changed settings only after the build and panel backup
+succeed. An earlier failure leaves the saved configuration untouched and a
+running panel running.
 Changing a storage path does not move files; select existing paths to retain data.
 
 Flags provide prompt defaults. For Docker, use

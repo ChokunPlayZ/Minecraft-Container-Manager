@@ -154,7 +154,8 @@ them if the new version cannot become ready. Minecraft containers continue
 running during a panel update.
 
 Settings live in `~/.config/mcm/mcm.env`; the default database and server files
-live in `~/.local/share/mcm`. Guided changes save a copy of the previous settings
+live in `~/.local/share/mcm`. Guided changes, and reinstalls that change
+settings, save a copy of the previous settings
 under `~/.config/mcm/backups`. The installer enables the user service and tries
 to enable lingering so it starts at boot and continues after logout. If your
 host requires administrator authorization, it prints the one command to finish

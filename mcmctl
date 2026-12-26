@@ -20,6 +20,7 @@ ORIGINAL_CONFIG=""
 ANSWER=""
 EXISTING_ENGINE=""
 SETTINGS_SAVED=false
+RESTART_ON_EXIT=false
 
 say() { printf '%s\n' "$*"; }
 # The web update worker supplies a private file; CLI updates need no reporter.
@@ -32,6 +33,10 @@ update_progress() {
 die() { say "Error: $*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "Install $1 first, then retry."; }
 cleanup() {
+    # An install that stopped the panel and then failed before changing anything.
+    if [[ "$RESTART_ON_EXIT" == true ]]; then
+        systemctl --user start mcm.service || say 'Could not restart the panel. Inspect: mcmctl logs' >&2
+    fi
     if [[ -n "$BUILD_CONTAINER" && -n "$ENGINE" ]]; then
         "$ENGINE" rm -f "$BUILD_CONTAINER" >/dev/null 2>&1 || true
     fi
@@ -102,7 +107,8 @@ absolute_path() {
     [[ "$1" != *[$'\n\r\\\"\047\$']* ]] || die "Path contains unsupported quotes, escapes, or shell variables: $1"
 }
 
-# Work on a private copy until the user has reviewed and accepted the settings.
+# Work on a private copy until the settings are accepted and safe to publish.
+# Messages must name ORIGINAL_CONFIG: the copy is removed on exit.
 begin_config_edit() {
     ORIGINAL_CONFIG="$CONFIG"
     CONFIG_WORK_DIR=$(mktemp -d "$CONFIG_DIR/.setup.XXXXXX")
@@ -588,26 +594,26 @@ save_state() {
 }
 
 check_config_paths() {
-    local data_dir db_path db_dir backup_dir
+    local data_dir db_path db_dir backup_dir settings_file="${ORIGINAL_CONFIG:-$CONFIG}"
     data_dir=$(setting MCM_DATA_DIR)
     absolute_path "$data_dir"
     db_path=$(setting MCM_DB_PATH)
     [[ -n "$db_path" ]] || db_path="$data_dir/mcm.db"
     absolute_path "$db_path"
     if ! mkdir -p -- "$data_dir" || [[ ! -w "$data_dir" || ! -x "$data_dir" ]]; then
-        die "MCM_DATA_DIR is not writable: $data_dir. Choose a writable absolute directory in $CONFIG."
+        die "MCM_DATA_DIR is not writable: $data_dir. Choose a writable absolute directory in $settings_file."
     fi
     db_dir=$(dirname -- "$db_path")
     # SQLite also writes journal/WAL files beside the database.
     if ! mkdir -p -- "$db_dir" || [[ ! -w "$db_dir" || ! -x "$db_dir" ]] ||
         [[ -e "$db_path" && ( ! -f "$db_path" || ! -r "$db_path" || ! -w "$db_path" ) ]]; then
-        die "Cannot write the SQLite database at $db_path. Edit $CONFIG: leave MCM_DB_PATH empty to use MCM_DATA_DIR/mcm.db, or set a writable absolute database path."
+        die "Cannot write the SQLite database at $db_path. Edit $settings_file: leave MCM_DB_PATH empty to use MCM_DATA_DIR/mcm.db, or set a writable absolute database path."
     fi
     backup_dir=$(setting MCM_BACKUP_DIR)
     if [[ -n "$backup_dir" ]]; then
         absolute_path "$backup_dir"
         if ! mkdir -p -- "$backup_dir" || [[ ! -w "$backup_dir" || ! -x "$backup_dir" ]]; then
-            die "MCM_BACKUP_DIR is not writable: $backup_dir. Mount the backup media and choose a writable absolute directory in $CONFIG."
+            die "MCM_BACKUP_DIR is not writable: $backup_dir. Mount the backup media and choose a writable absolute directory in $settings_file."
         fi
     fi
 }
@@ -725,12 +731,13 @@ prepare_config() {
     touch "$CONFIG"
     chmod 600 "$CONFIG"
     [[ -n "$(setting MCM_CONTAINER_RUNTIME)" ]] || set_setting MCM_CONTAINER_RUNTIME "$ENGINE"
-    [[ -z "$data_dir" ]] || set_setting MCM_DATA_DIR "$data_dir"
+    # Rewriting a saved value would reorder the file and look like a change.
+    [[ -z "$data_dir" || "$data_dir" == "$(setting MCM_DATA_DIR)" ]] || set_setting MCM_DATA_DIR "$data_dir"
     [[ -n "$(setting MCM_DATA_DIR)" ]] || set_setting MCM_DATA_DIR "${XDG_DATA_HOME:-$HOME/.local/share}/mcm"
-    [[ -z "$backup_dir" ]] || set_setting MCM_BACKUP_DIR "$backup_dir"
-    [[ -z "$port" ]] || set_setting MCM_ADDR ":$port"
+    [[ -z "$backup_dir" || "$backup_dir" == "$(setting MCM_BACKUP_DIR)" ]] || set_setting MCM_BACKUP_DIR "$backup_dir"
+    [[ -z "$port" || ":$port" == "$(setting MCM_ADDR)" ]] || set_setting MCM_ADDR ":$port"
     [[ -n "$(setting MCM_ADDR)" ]] || set_setting MCM_ADDR :8080
-    [[ -z "$panel" ]] || set_setting MCM_PANEL_MODE "$panel"
+    [[ -z "$panel" || "$panel" == "$(setting MCM_PANEL_MODE)" ]] || set_setting MCM_PANEL_MODE "$panel"
     [[ -n "$(setting MCM_CONTAINER_HOST)" ]] || set_setting MCM_CONTAINER_HOST "$(default_endpoint)"
     check_config_paths
 }
@@ -852,7 +859,11 @@ snapshot() {
     done
     [[ ! -f "$UNIT" ]] || cp -p -- "$UNIT" "$backup/mcm.service" || return 1
     db_path=$(setting MCM_DB_PATH)
-    [[ -n "$db_path" ]] || db_path="$(setting MCM_DATA_DIR)/mcm.db"
+    if [[ -z "$db_path" ]]; then
+        db_path=$(setting MCM_DATA_DIR)
+        # Saved settings without a data directory get this default on install.
+        db_path="${db_path:-${XDG_DATA_HOME:-$HOME/.local/share}/mcm}/mcm.db"
+    fi
     absolute_path "$db_path"
     printf '%s\n' "$db_path" > "$backup/database-path" || return 1
     for suffix in '' -wal -shm; do
@@ -979,8 +990,9 @@ install_app() {
     if [[ -n "$requested_engine" && -n "$EXISTING_ENGINE" && "$requested_engine" != "$EXISTING_ENGINE" ]]; then
         die "Config uses $EXISTING_ENGINE. Change MCM_CONTAINER_RUNTIME and MCM_CONTAINER_HOST in $CONFIG before switching engines."
     fi
+    # The live settings change only after the build and backup succeed.
+    begin_config_edit
     if [[ "$interactive" == true ]]; then
-        begin_config_edit
         [[ -z "$data_dir" ]] || set_setting MCM_DATA_DIR "$data_dir"
         [[ -z "$backup_dir" ]] || set_setting MCM_BACKUP_DIR "$backup_dir"
         [[ -z "$port" ]] || set_setting MCM_ADDR ":$port"
@@ -1005,18 +1017,25 @@ install_app() {
     build_app
     mkdir -p "$CONFIG_DIR/backups"
     # Capture the stopped database, including any residual SQLite WAL.
-    if [[ -f "$UNIT" ]] || systemctl --user is-active --quiet mcm.service; then
+    if systemctl --user is-active --quiet mcm.service; then RESTART_ON_EXIT=true; fi
+    if [[ -f "$UNIT" || "$RESTART_ON_EXIT" == true ]]; then
         systemctl --user stop mcm.service
     fi
-    # Back up the previous configuration and its database, not the wizard draft.
+    # Back up the previous configuration and its database, not the draft.
     staged_config="$CONFIG"
-    [[ "$interactive" != true || ! -f "$ORIGINAL_CONFIG" ]] || CONFIG="$ORIGINAL_CONFIG"
+    [[ ! -f "$ORIGINAL_CONFIG" ]] || CONFIG="$ORIGINAL_CONFIG"
     if [[ -f "$BIN_DIR/mcm" ]] && ! snapshot; then
-        systemctl --user start mcm.service || true
         die 'Could not back up the installed version. Installation stopped.'
     fi
     CONFIG="$staged_config"
-    [[ "$interactive" != true ]] || commit_config_edit
+    # An unattended reinstall that changes nothing needs no settings backup.
+    if [[ "$interactive" != true && -f "$ORIGINAL_CONFIG" ]] && cmp -s -- "$CONFIG" "$ORIGINAL_CONFIG"; then
+        CONFIG="$ORIGINAL_CONFIG"
+        chmod 600 "$CONFIG"
+    else
+        commit_config_edit
+    fi
+    RESTART_ON_EXIT=false
     say 'Installation 4/5 - Installing and enabling the user service.'
     [[ ! -f "$UNIT" ]] || cp -p -- "$UNIT" "$CONFIG_DIR/previous.service"
     mv -f -- "$STAGING/mcm" "$BIN_DIR/mcm"
