@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 # Install MCM on a bare distribution booted in a container, from the working tree.
 #
-#   deploy/tests/fresh-machine.sh [IMAGE] [root|user]
+#   deploy/tests/fresh-machine.sh [IMAGE] [root|user] [podman|docker] [host|container]
 #
 # Needs Docker, about 6 GiB of disk, and several minutes: it really installs
-# packages, builds the panel with rootless Podman, and starts the service.
+# packages, builds the panel, and starts the service.
 # Set KEEP=1 to leave the machine running for inspection.
 set -euo pipefail
 
 image="${1:-ubuntu:24.04}"
 account="${2:-root}"
+engine="${3:-podman}"
+panel="${4:-host}"
 root=$(cd -- "$(dirname -- "$0")/../.." && pwd -P)
-name="mcm-fresh-$(printf '%s' "$image-$account" | tr -c 'a-z0-9\n' '-')"
+name="mcm-fresh-$(printf '%s' "$image-$account-$engine-$panel" | tr -c 'a-z0-9\n' '-')"
 work=$(mktemp -d)
 
 cleanup() {
@@ -39,9 +41,9 @@ DOCKERFILE
 
 docker rm -fv "$name" >/dev/null 2>&1 || true
 # Overlay mounts for rootless storage and builds cannot sit on the container's
-# own overlay, so both locations get a volume.
+# own overlay, so these locations get a volume.
 docker run --detach --name "$name" --hostname minecraft --privileged --cgroupns=private \
-    --tmpfs /run --tmpfs /tmp --volume /home --volume /var/tmp "$name" >/dev/null
+    --tmpfs /run --tmpfs /tmp --volume /home --volume /var/tmp --volume /var/lib/docker --volume /var/lib/containerd "$name" >/dev/null
 for _ in $(seq 30); do
     if inside systemctl is-system-running 2>/dev/null | grep -E 'running|degraded' >/dev/null; then break; fi
     sleep 1
@@ -58,8 +60,8 @@ inside sh -c 'printf "[safe]\n\tdirectory = *\n" > /etc/gitconfig'
 [[ -z "${PREPARE_ONLY:-}" ]] || { echo "$name is ready"; KEEP=1; exit 0; }
 
 if [[ "$account" == root ]]; then owner=mcm; login=root; else owner=admin; login=admin; fi
-install="su - $login -c 'MCM_REPO_URL=file:///srv/mcm.git bash -s -- --yes'"
-echo "== Installing on $image as $login"
+install="su - $login -c 'MCM_REPO_URL=file:///srv/mcm.git bash -s -- --yes --runtime $engine --panel $panel'"
+echo "== Installing on $image as $login, with $engine and the panel in: $panel"
 docker exec --interactive "$name" sh -c "$install" < "$root/install.sh"
 
 echo '== Checking the result'
@@ -70,6 +72,20 @@ grep -E '^/.*/bin/mcmctl$' <<< "$status"
 inside test -x /usr/local/bin/mcmctl
 inside su - "$login" -c 'mcmctl url' | grep -E '^https://.+:8080$'
 grep -F 'Active: active' <<< "$status"
+# Fresh logins, because an account has to log in again to use Docker.
+running() { as_owner "$engine ps --format '{{.Names}}'"; }
+if [[ "$panel" == container ]]; then
+    running | grep -x mcm-panel
+    # One panel process, owned by the same account as a direct install.
+    test "$(inside sh -c 'for p in $(grep -lx mcm /proc/[0-9]*/comm); do stat -c %U "$p"; done')" = "$owner"
+    as_owner '~/.local/bin/mcmctl stop'
+    if running | grep -x mcm-panel; then echo 'The panel container kept running after stop' >&2; exit 1; fi
+    as_owner '~/.local/bin/mcmctl update --local'
+    as_owner '~/.local/bin/mcmctl rollback'
+    running | grep -x mcm-panel
+else
+    if running | grep -x mcm-panel; then echo 'The panel should not run in a container' >&2; exit 1; fi
+fi
 as_owner 'test -d ~/.local/share/mcm-source/.git && test "$(stat -c %a ~/.config/mcm/mcm.env)" = 600'
 [[ "$account" != root || -z "$(inside find /root -path '*mcm*' -print -quit)" ]] || { echo 'Files were left in /root' >&2; exit 1; }
 
@@ -82,7 +98,7 @@ echo '== Surviving a reboot'
 docker restart "$name" >/dev/null
 for _ in $(seq 60); do
     if inside curl --fail --silent --insecure https://127.0.0.1:8080/readyz >/dev/null 2>&1; then
-        echo "PASS: $image as $login"
+        echo "PASS: $image as $login, $engine, panel in $panel"
         exit 0
     fi
     sleep 2

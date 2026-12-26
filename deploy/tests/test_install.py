@@ -42,7 +42,7 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(self.bash(''.join(lines[:end])).stdout, '', f'cut after line {end}')
 
     def test_rejects_invalid_options_before_doing_anything(self):
-        for args in (['--port', '80'], ['--port', '70000'], ['--port', 'x'], ['--port'], ['--runtime', 'lxc'],
+        for args in (['--port', '80'], ['--port', '70000'], ['--port', 'x'], ['--port'], ['--runtime', 'lxc'], ['--panel', 'vm'], ['--panel'],
                      ['--user', 'root'], ['--user', 'a;b'], ['--data-dir', 'relative'],
                      ['--yes', '--custom'], ['--nope']):
             with self.subTest(args=args):
@@ -70,6 +70,58 @@ class InstallerTests(unittest.TestCase):
             with self.subTest(version=version):
                 output = self.call(f"if version_at_least '{version}' 4 3; then echo yes; else echo no; fi")
                 self.assertEqual(output, 'yes\n' if supported else 'no\n')
+
+    def choices(self, answers, setup=''):
+        """Answer the installer's menus on a machine with neither engine installed."""
+        (self.root / 'answers').write_text(answers)
+        output = self.call(f"""
+have() {{ [[ " $INSTALLED " == *" $1 "* ]]; }}
+docker() {{ echo "$DOCKER_VERSION"; }}
+as_user() {{ "$@"; }}
+INSTALLED='' DOCKER_VERSION='Docker version 28.0'
+config_dir() {{ echo '{self.root}/config'; }}
+INTERACTIVE=true PACKAGE_MANAGER=apt-get
+{setup}
+exec 3<'{self.root}/answers'
+choose_engine; choose_panel; find_missing_packages
+echo "RESULT engine=$ENGINE panel=$PANEL setup=$DOCKER_SETUP packages=${{PACKAGES[*]}}"
+""")
+        return output, output.split('RESULT ')[1]
+
+    def test_asks_which_engine_and_where_the_panel_runs(self):
+        output, result = self.choices('\n\n')
+        self.assertIn('engine=podman panel=host setup=false', result)
+        self.assertRegex(result, r'\bpodman uidmap\b')
+        output, result = self.choices('3\nx\n2\n2\n')
+        self.assertEqual(output.count('Enter a number from 1 to 2.'), 2)
+        self.assertIn('engine=docker panel=container setup=true', result)
+        self.assertIn('docker.io', result)
+        self.assertNotIn('podman', result)
+
+    def test_suggests_docker_only_when_it_already_works_alone(self):
+        self.assertIn('engine=docker', self.choices('\n\n', "INSTALLED=docker")[1])
+        self.assertIn('setup=false', self.choices('\n\n', "INSTALLED=docker")[1])
+        self.assertIn('engine=podman', self.choices('\n\n', "INSTALLED='docker podman'")[1])
+
+    def test_flags_and_saved_settings_skip_the_questions(self):
+        output, result = self.choices('', 'ENGINE=docker PANEL=container')
+        self.assertIn('engine=docker panel=container', result)
+        self.assertNotIn('Choose', output)
+        output, result = self.choices('', 'INTERACTIVE=false')
+        self.assertIn('engine=podman panel= ', result)
+        config = self.root / 'config'
+        config.mkdir()
+        (config / 'mcm.env').write_text('MCM_CONTAINER_RUNTIME=docker\nMCM_PANEL_MODE=container\n')
+        (config / 'install.conf').touch()
+        output, result = self.choices('')
+        # mcmctl keeps the saved panel choice when no flag is passed.
+        self.assertIn('engine=docker panel= ', result)
+        self.assertNotIn('Choose', output)
+
+    def test_refuses_podman_pretending_to_be_docker(self):
+        output = self.call("docker() { echo 'podman version 5.0'; }; docker_ready() { true; }; config_dir() { echo /nonexistent; }\n"
+                           "ENGINE=docker; (choose_engine) 2>&1 || true")
+        self.assertIn('stand-in for Podman', output)
 
     def test_system_command_runs_for_owner_and_guides_others(self):
         command = self.root / 'mcmctl'

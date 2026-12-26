@@ -16,6 +16,11 @@ ASSUME_YES=false
 CUSTOM=false
 OPEN_FIREWALL=ask
 ENGINE=""
+PANEL=""
+# Docker needs starting, or the account needs permission to use it.
+DOCKER_SETUP=false
+# This shell started before the account was allowed to use Docker.
+STALE_SESSION=false
 TARGET_USER=""
 TARGET_UID=""
 TARGET_HOME=""
@@ -62,7 +67,9 @@ Install MCM and everything it needs on Linux with systemd.
 
   -y, --yes            Accept the defaults without asking.
       --custom         Walk through every setting instead of the quick setup.
-      --runtime NAME   podman (default) or docker. Docker must already be installed.
+      --runtime NAME   Container engine: podman (default) or docker. Installed if missing.
+      --panel WHERE    Run the panel directly on this machine (host, the default)
+                       or in a container (container).
       --port PORT      Web panel port (default 8080).
       --data-dir DIR   Absolute folder for servers and worlds.
       --backup-dir DIR Absolute folder for backups.
@@ -83,12 +90,15 @@ parse_options() {
             --custom) CUSTOM=true ;;
             --open-firewall) OPEN_FIREWALL=yes ;;
             -h|--help) usage; exit 0 ;;
-            --runtime|--port|--data-dir|--backup-dir|--user)
+            --runtime|--panel|--port|--data-dir|--backup-dir|--user)
                 (($#)) || die "Missing value for $flag"
                 case "$flag" in
                     --runtime)
                         [[ "$1" == podman || "$1" == docker ]] || die 'Runtime must be podman or docker.'
                         ENGINE="$1" ;;
+                    --panel)
+                        [[ "$1" == host || "$1" == container ]] || die 'Panel must be host or container.'
+                        PANEL="$1" ;;
                     --user)
                         [[ "$1" =~ ^[a-z_][a-z0-9_-]*$ && "$1" != root ]] || die "Choose a regular account name, not '$1'."
                         TARGET_USER="$1" ;;
@@ -135,11 +145,33 @@ confirm() {
     done
 }
 
+# Numbered menu. Usage: choose TITLE DEFAULT_NUMBER OPTION... ; sets ANSWER to a number.
+choose() {
+    local title="$1" default="$2" number=0 option
+    shift 2
+    printf '\n%s%s%s\n' "$BOLD" "$title" "$RESET"
+    for option in "$@"; do number=$((number + 1)); say "  $number) $option"; done
+    while true; do
+        printf 'Choose 1-%s [%s]: ' "$number" "$default"
+        IFS= read -r ANSWER <&3 || die 'Input ended.'
+        ANSWER="${ANSWER:-$default}"
+        if [[ "$ANSWER" =~ ^[1-9]$ ]] && ((ANSWER <= number)); then return 0; fi
+        say "Enter a number from 1 to $number."
+    done
+}
+
 as_root() { if [[ $(id -u) == 0 ]]; then "$@"; else sudo "$@"; fi; }
 
 as_user() {
     local -a session=("XDG_RUNTIME_DIR=/run/user/$TARGET_UID" "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$TARGET_UID/bus")
-    if [[ $(id -u) == "$TARGET_UID" ]]; then
+    if [[ $(id -u) == "$TARGET_UID" && "$STALE_SESSION" == true ]]; then
+        # runuser looks up the account's groups again, which this shell cannot.
+        local name
+        for name in PATH HOME XDG_CONFIG_HOME XDG_DATA_HOME ZDOTDIR MCM_BIN_DIR SHELL TERM; do
+            if [[ -n "${!name:-}" ]]; then session+=("$name=${!name}"); fi
+        done
+        as_root runuser -u "$TARGET_USER" -- env "USER=$TARGET_USER" "LOGNAME=$TARGET_USER" "${session[@]}" "$@"
+    elif [[ $(id -u) == "$TARGET_UID" ]]; then
         env "${session[@]}" "$@"
     else
         # Drop root's own locations so files land in the account's home.
@@ -205,8 +237,10 @@ saved_value() {
     sed -n "s/^$key=//p" "$file" | tail -n 1
 }
 
+docker_ready() { [[ "$CREATE_USER" == false ]] && have docker && as_user docker info >/dev/null 2>&1; }
+
 choose_engine() {
-    local saved=""
+    local saved="" suggested=1 docker_note='it will be installed'
     if [[ "$CREATE_USER" == false ]]; then
         saved=$(saved_value "$(config_dir)/mcm.env" MCM_CONTAINER_RUNTIME)
         [[ ! -f "$(config_dir)/install.conf" ]] || REINSTALL=true
@@ -215,16 +249,32 @@ choose_engine() {
         [[ -z "$ENGINE" || "$ENGINE" == "$saved" ]] || die "MCM already uses $saved here. Switching engines is a manual migration; see docs/operations.md."
         ENGINE="$saved"
     elif [[ -z "$ENGINE" ]]; then
-        ENGINE=podman
-        if ! have podman && [[ "$CREATE_USER" == false ]] && have docker && as_user docker info >/dev/null 2>&1; then
-            ENGINE=docker
+        if ! have podman && docker_ready; then suggested=2; fi
+        if [[ "$INTERACTIVE" == true ]]; then
+            if have docker; then docker_note='already installed'; fi
+            choose 'Which container engine should run your Minecraft servers?' "$suggested" \
+                'Podman - runs without administrator rights (recommended)' \
+                "Docker - $docker_note; accounts that use it can control the whole machine"
+            suggested="$ANSWER"
         fi
+        if [[ "$suggested" == 1 ]]; then ENGINE=podman; else ENGINE=docker; fi
     fi
     if [[ "$ENGINE" == docker ]]; then
-        [[ "$CREATE_USER" == false ]] || die "Docker needs an existing account with access to it. Pass one with --user."
-        have docker || die 'Install Docker first (https://docs.docker.com/engine/install/), or leave out --runtime to use Podman.'
-        as_user docker info >/dev/null 2>&1 || die "$TARGET_USER cannot use Docker. Check that Docker is running and the account has access, or leave out --runtime to use Podman."
+        if [[ "$(docker --version 2>/dev/null)" == *[Pp]odman* ]]; then
+            die 'The docker command on this machine is a stand-in for Podman. Choose Podman, or remove the podman-docker package first.'
+        fi
+        docker_ready || DOCKER_SETUP=true
     fi
+}
+
+# A reinstall keeps the saved choice unless --panel changes it, and --custom asks
+# in the wizard.
+choose_panel() {
+    if [[ -n "$PANEL" || "$REINSTALL" == true || "$CUSTOM" == true || "$INTERACTIVE" != true ]]; then return 0; fi
+    choose 'Where should the MCM panel itself run?' 1 \
+        'Directly on this machine - can also update itself from the web page (recommended)' \
+        "In a $ENGINE container - update it with: mcmctl update"
+    if [[ "$ANSWER" == 1 ]]; then PANEL=host; else PANEL=container; fi
 }
 
 # Only packages whose commands are missing: installing over variants such as
@@ -242,13 +292,21 @@ find_missing_packages() {
     [[ -f /usr/share/zoneinfo/UTC ]] || PACKAGES+=("$timezone")
     if [[ "$PACKAGE_MANAGER" == apt-get ]]; then
         [[ -s /etc/ssl/certs/ca-certificates.crt ]] || PACKAGES+=(ca-certificates)
+        # Also brings the PAM module that per-user services need to start.
+        [[ -e /usr/lib/systemd/user/dbus.socket ]] || PACKAGES+=(dbus-user-session)
     fi
-    [[ "$ENGINE" == podman ]] || return 0
+    if [[ "$ENGINE" == docker ]]; then
+        if ! have docker; then
+            case "$PACKAGE_MANAGER" in
+                apt-get) PACKAGES+=(docker.io) ;;
+                dnf) PACKAGES+=(moby-engine docker-cli) ;;
+                *) PACKAGES+=(docker) ;;
+            esac
+        fi
+        return 0
+    fi
     have podman || PACKAGES+=(podman)
     have newuidmap || PACKAGES+=("$uidmap")
-    if [[ "$PACKAGE_MANAGER" == apt-get && ! -e /usr/lib/systemd/user/dbus.socket ]]; then
-        PACKAGES+=(dbus-user-session)
-    fi
     # Older releases lack some of these; Podman works without them.
     have pasta || OPTIONAL_PACKAGES+=(passt)
     have slirp4netns || OPTIONAL_PACKAGES+=(slirp4netns)
@@ -262,6 +320,21 @@ needs_subordinate_ids() {
     ! has_subordinate_ids /etc/subuid || ! has_subordinate_ids /etc/subgid
 }
 
+docker_group_id() { getent group docker | cut -d: -f3; }
+
+# Running service managers keep the groups they started with, so one can lack
+# Docker access that the account has been given since.
+manager_lacks_docker() {
+    local pid group
+    [[ "$ENGINE" == docker && "$CREATE_USER" == false ]] || return 1
+    [[ "$DOCKER_SETUP" == true || " $(id -nG "$TARGET_USER") " == *' docker '* ]] || return 1
+    systemctl is-active --quiet "user@$TARGET_UID.service" 2>/dev/null || return 1
+    # Installing Docker creates the group, so nothing running can have it yet.
+    group=$(docker_group_id) || return 0
+    pid=$(systemctl show --property=MainPID --value "user@$TARGET_UID.service")
+    ! grep -qsE "^Groups:.*[[:space:]]$group([[:space:]]|\$)" "/proc/$pid/status"
+}
+
 lingering() { [[ -e "/var/lib/systemd/linger/$TARGET_USER" ]]; }
 
 show_plan() {
@@ -273,8 +346,14 @@ show_plan() {
     say 'This will:'
     if ((${#packages[@]})); then say "  - install ${packages[*]}"; fi
     if [[ "$CREATE_USER" == true ]]; then say "  - create the account '$TARGET_USER' to run MCM, because it should not run as root"; fi
+    if [[ "$DOCKER_SETUP" == true ]]; then
+        say "  - start Docker now and at boot, and let $TARGET_USER use it (this gives $TARGET_USER"
+        say '    control of the whole machine, like an administrator)'
+    fi
+    if manager_lacks_docker; then say "  - restart the background services of $TARGET_USER so they can use Docker"; fi
     if [[ "$CREATE_USER" == true ]] || ! lingering; then say "  - let services of $TARGET_USER start at boot"; fi
     say "  - download MCM and build it with $ENGINE (usually several minutes)"
+    if [[ "$PANEL" == container ]]; then say '  - run the panel in a container named mcm-panel'; fi
     if [[ "$ROOT_AVAILABLE" == true ]]; then say '  - make the mcmctl command available in every terminal'; fi
     say ''
 }
@@ -289,7 +368,7 @@ obtain_root() {
         fi
         ROOT_AVAILABLE=false
     fi
-    if ((${#PACKAGES[@]})) || needs_subordinate_ids || ! lingering; then
+    if ((${#PACKAGES[@]})) || [[ "$DOCKER_SETUP" == true ]] || manager_lacks_docker || needs_subordinate_ids || ! lingering; then
         die "Preparing this machine needs administrator access, which $TARGET_USER does not have here. Run the same command as root and add: --user $TARGET_USER"
     fi
     warn 'No administrator access; the machine is already prepared, so continuing without it.'
@@ -302,7 +381,7 @@ version_at_least() {
 
 require_podman_version() {
     # MCM maps file ownership with keep-id:uid=, added in Podman 4.3.
-    version_at_least "$1" 4 3 || die "MCM needs Podman 4.3 or later; this system provides ${1:-an unknown version}. Upgrade the distribution (Debian 12+, Ubuntu 24.04+), or install Docker and add: --runtime docker"
+    version_at_least "$1" 4 3 || die "MCM needs Podman 4.3 or later; this system provides ${1:-an unknown version}. Run this again and choose Docker (--runtime docker), or upgrade the distribution (Debian 12+, Ubuntu 24.04+)."
 }
 
 install_packages() {
@@ -345,8 +424,47 @@ next_subordinate_id() {
     { cat -- "$@" 2>/dev/null || true; } | awk -F: 'BEGIN {next_id = 100000} NF == 3 && $2 + $3 > next_id {next_id = $2 + $3} END {print next_id}'
 }
 
+wait_for_manager() {
+    local waited
+    for ((waited = 0; waited < 30; waited++)); do
+        if as_user systemctl --user show-environment >/dev/null 2>&1; then return 0; fi
+        sleep 1
+    done
+    die "The service manager for $TARGET_USER did not start. Check: systemctl status user@$TARGET_UID"
+}
+
+# Runs before lingering starts the account's service manager, so that a new one
+# has the group from the beginning.
+allow_docker() {
+    [[ "$DOCKER_SETUP" == true ]] || return 0
+    logged as_root systemctl enable --now docker.service || die "Docker did not start:"$'\n'"$(tail -n 5 "$LOG")"
+    if as_user docker info >/dev/null 2>&1; then DOCKER_SETUP=false; return 0; fi
+    getent group docker >/dev/null || die "This Docker installation has no docker group, so $TARGET_USER cannot be given access. Set up access yourself, or choose Podman."
+    as_root usermod --append --groups docker "$TARGET_USER"
+    if [[ $(id -u) == "$TARGET_UID" && " $(id -G) " != *" $(docker_group_id) "* ]]; then STALE_SESSION=true; fi
+    ok "Allowed $TARGET_USER to use Docker"
+}
+
+has_desktop_session() {
+    local session
+    for session in $(loginctl list-sessions --no-legend | awk -v user="$TARGET_USER" '$3 == user {print $1}'); do
+        case "$(loginctl show-session "$session" --property=Type --value 2>/dev/null)" in x11|wayland|mir) return 0 ;; esac
+    done
+    return 1
+}
+
+refresh_manager() {
+    manager_lacks_docker || return 0
+    # Restarting it would close a desktop session and everything open in it.
+    if has_desktop_session; then
+        die "$TARGET_USER can use Docker after a restart. Restart this computer, then run the same command again to continue."
+    fi
+    as_root systemctl restart "user@$TARGET_UID.service"
+    wait_for_manager
+}
+
 prepare_account() {
-    local first last waited
+    local first last
     if [[ "$CREATE_USER" == true ]]; then
         as_root useradd --create-home --shell /bin/bash "$TARGET_USER"
         TARGET_UID=$(id -u "$TARGET_USER")
@@ -354,6 +472,7 @@ prepare_account() {
         CREATE_USER=false
         ok "Created the account $TARGET_USER"
     fi
+    allow_docker
     if needs_subordinate_ids; then
         first=$(next_subordinate_id /etc/subuid /etc/subgid)
         last=$((first + 65535))
@@ -368,19 +487,22 @@ prepare_account() {
         fi
         as_root loginctl enable-linger "$TARGET_USER"
     fi
-    for ((waited = 0; waited < 30; waited++)); do
-        if as_user systemctl --user show-environment >/dev/null 2>&1; then break; fi
-        sleep 1
-    done
-    ((waited < 30)) || die "The service manager for $TARGET_USER did not start. Check: systemctl status user@$TARGET_UID"
+    wait_for_manager
+    refresh_manager
     # Picks up a D-Bus user session installed moments ago.
     as_user systemctl --user daemon-reload
     as_user systemctl --user start dbus.socket >/dev/null 2>&1 || true
     ok "Services of $TARGET_USER start at boot"
 }
 
-check_podman() {
-    [[ "$ENGINE" == podman ]] || return 0
+check_engine() {
+    if [[ "$ENGINE" == docker ]]; then
+        if ! logged as_user docker info; then
+            die "Docker does not work for $TARGET_USER:"$'\n'"$(tail -n 5 "$LOG")"
+        fi
+        ok "$(docker --version) works for $TARGET_USER"
+        return 0
+    fi
     require_podman_version "$(podman --version)"
     # Applies ID ranges added after Podman was first used; harmless otherwise.
     logged as_user podman system migrate || true
@@ -474,6 +596,7 @@ run_mcmctl() {
     # A reinstall keeps the saved answers instead of asking again.
     if [[ "$INTERACTIVE" != true || "$REINSTALL" == true ]]; then mode=--non-interactive; fi
     if [[ "$CUSTOM" == true ]]; then mode=--interactive; fi
+    if [[ -n "$PANEL" ]]; then MCMCTL_ARGS+=(--panel "$PANEL"); fi
     as_user env MCM_INSTALLER=1 bash "$SOURCE_DIR/mcmctl" install "$mode" --runtime "$ENGINE" ${MCMCTL_ARGS[@]+"${MCMCTL_ARGS[@]}"} <&3
 }
 
@@ -525,6 +648,10 @@ finish() {
     say '  mcmctl logs      follow the log'
     say '  mcmctl config    change settings'
     say '  mcmctl update    install the latest version'
+    if [[ "$STALE_SESSION" == true ]]; then
+        say ''
+        say '  Log out and back in before you run docker or mcmctl update yourself.'
+    fi
 }
 
 main() {
@@ -542,6 +669,7 @@ main() {
     trap 'rm -f -- "$LOG"' EXIT
     choose_account
     choose_engine
+    choose_panel
     find_missing_packages
     show_plan
     if [[ "$INTERACTIVE" == true ]] && ! confirm 'Continue?'; then say 'Nothing was changed.'; exit 0; fi
@@ -550,7 +678,7 @@ main() {
     install_packages
     stage '2/4 Preparing the account'
     prepare_account
-    check_podman
+    check_engine
     stage '3/4 Downloading MCM'
     fetch_source
     install_command

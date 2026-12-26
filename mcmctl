@@ -8,6 +8,9 @@ UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 CONFIG="$CONFIG_DIR/mcm.env"
 STATE="$CONFIG_DIR/install.conf"
 UNIT="$UNIT_DIR/mcm.service"
+# Container mode runs the installed binary on the base image of the Dockerfile.
+PANEL_CONTAINER=mcm-panel
+PANEL_IMAGE=docker.io/library/alpine:3.20
 STAGING=""
 BUILD_CONTAINER=""
 ENGINE=""
@@ -42,7 +45,8 @@ trap 'exit 143' TERM
 usage() {
     cat <<'USAGE'
 Usage: ./mcmctl install [--quick|--interactive|--non-interactive] [--runtime podman|docker]
-                       [--data-dir /absolute/path] [--backup-dir /absolute/path] [--port 8080]
+                       [--panel host|container] [--port 8080]
+                       [--data-dir /absolute/path] [--backup-dir /absolute/path]
        mcmctl start|stop|restart|status|logs|url|enable|disable
        mcmctl update [--local]
        mcmctl config [--interactive|--editor]
@@ -53,6 +57,7 @@ install    Build the complete app, create config, and start a user service.
   --quick            Ask only the essentials and detect the rest.
   --interactive      Always show the step-by-step setup (also with piped input).
   --non-interactive  Use existing settings, flags, and defaults without prompts.
+  --panel            Run the panel directly on this host (default) or in a container.
 url        Print the address of the web panel.
 update     Fast-forward the source checkout, build, back up, and restart.
   --local  Build the current checkout without fetching or changing Git files.
@@ -199,6 +204,9 @@ valid_value() {
             fi
             command -v "$value" >/dev/null 2>&1 || { say "Install $value first (see docs/operations.md), or choose the other engine."; return 1; }
             ;;
+        panel)
+            [[ "$value" == host || "$value" == container ]] || { say 'Choose host or container.'; return 1; }
+            ;;
         directory|database|certificate)
             if [[ "$value" != /* || "$value" == *[$'\n\r\\\"\047\$']* ]]; then
                 say 'Use a literal absolute path, without quotes, escapes, or shell variables.'; return 1
@@ -309,6 +317,13 @@ ask_yes_no() {
     done
 }
 
+prompt_panel_mode() {
+    say 'The panel itself can run directly on this host, or in a container. Only a direct install can update from the web page.'
+    prompt_setting MCM_PANEL_MODE 'Where the panel runs (host/container)' host panel
+}
+
+in_container() { [[ "$(setting MCM_PANEL_MODE)" == container ]]; }
+
 wizard_step() {
     local step="$1" mode default previous_engine previous_endpoint
     say ''
@@ -320,11 +335,7 @@ wizard_step() {
             previous_endpoint=$(setting MCM_CONTAINER_HOST)
             prompt_setting MCM_CONTAINER_RUNTIME 'Container engine (podman/docker)' "$ENGINE" runtime
             ENGINE=$(setting MCM_CONTAINER_RUNTIME)
-            if [[ "$ENGINE" == podman ]]; then
-                default="unix://${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/podman/podman.sock"
-            else
-                default="${DOCKER_HOST:-unix:///var/run/docker.sock}"
-            fi
+            default=$(default_endpoint)
             if [[ -n "$previous_engine" && "$previous_engine" != "$ENGINE" ]]; then
                 case "$previous_endpoint" in
                     "unix://${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/podman/podman.sock"|"${DOCKER_HOST:-unix:///var/run/docker.sock}")
@@ -332,6 +343,7 @@ wizard_step() {
                 esac
             fi
             prompt_setting MCM_CONTAINER_HOST 'Container API endpoint' "$default" endpoint
+            prompt_panel_mode
             ;;
         2)
             say 'Step 2/7 - Storage'
@@ -435,6 +447,7 @@ review_config() {
     done <<'FIELDS'
 MCM_CONTAINER_RUNTIME|Container engine|
 MCM_CONTAINER_HOST|Container API|
+MCM_PANEL_MODE|Panel runs in|host
 MCM_DATA_DIR|Server data|
 MCM_DB_PATH|Database|<data directory>/mcm.db
 MCM_BACKUP_DIR|Server backups|<data directory>/backups
@@ -497,7 +510,17 @@ quick_config() {
     local address host port suggested
     say 'MCM quick setup'
     say "Press Enter to accept the value in [brackets]. Type ':cancel' to exit without saving."
+    # Ask only about choices that a flag or a saved setting has not made already.
+    if [[ -z "$(setting MCM_CONTAINER_RUNTIME)" ]] && command -v podman >/dev/null 2>&1 && command -v docker >/dev/null 2>&1; then
+        say ''
+        prompt_setting MCM_CONTAINER_RUNTIME 'Container engine (podman/docker)' "$ENGINE" runtime
+        ENGINE=$(setting MCM_CONTAINER_RUNTIME)
+    fi
     set_setting MCM_CONTAINER_RUNTIME "$ENGINE"
+    if [[ -z "$(setting MCM_PANEL_MODE)" ]]; then
+        say ''
+        prompt_panel_mode
+    fi
     [[ -n "$(setting TZ)" ]] || set_setting TZ "$(host_timezone)"
     address=$(setting MCM_ADDR)
     host="${address%:*}"; suggested="${address##*:}"
@@ -525,6 +548,7 @@ quick_config() {
     say ''
     say 'Ready to install'
     say "  Container engine:   $ENGINE"
+    if in_container; then say '  Panel runs:         in a container'; else say '  Panel runs:         directly on this machine'; fi
     say "  Web panel port:     $((10#$port)) (HTTPS)"
     say "  Servers and worlds: $(setting MCM_DATA_DIR)"
     say "  Timezone:           $(setting TZ)"
@@ -616,8 +640,87 @@ ensure_runtime_image() {
     fi
 }
 
+# Host paths the containerized panel needs, one per line. They keep their host
+# locations, so the same settings work in both modes.
+panel_paths() {
+    local db_path key value
+    setting MCM_DATA_DIR; printf '\n'
+    db_path=$(setting MCM_DB_PATH)
+    [[ -z "$db_path" ]] || printf '%s\n' "$(dirname -- "$db_path")"
+    for key in MCM_BACKUP_DIR MCM_TLS_CERT MCM_TLS_KEY; do
+        value=$(setting "$key")
+        [[ -z "$value" ]] || printf '%s\n' "$value"
+    done
+}
+
+# Check container mode before anything running is stopped.
+prepare_panel() {
+    in_container || return 0
+    if [[ "$(panel_paths)$BIN_DIR" == *:* ]]; then
+        die 'Paths cannot contain a colon when the panel runs in a container. Choose other folders, or use --panel host.'
+    fi
+    if [[ "$ENGINE" == docker ]]; then
+        case "$(docker info --format '{{.OperatingSystem}} {{.SecurityOptions}}' 2>/dev/null)" in
+            *rootless*|*'Docker Desktop'*)
+                die 'Rootless Docker and Docker Desktop cannot give a containerized panel this host'"'"'s network. Use --panel host, or Podman.' ;;
+        esac
+    fi
+    if ! "$ENGINE" image inspect "$PANEL_IMAGE" >/dev/null 2>&1; then
+        say 'Downloading the base image for the panel container.'
+        "$ENGINE" pull "$PANEL_IMAGE"
+    fi
+}
+
+# A container is left behind only when its client, engine, or machine stopped
+# abruptly, so usually there is nothing to remove.
+remove_panel() { "$ENGINE" rm --force "$PANEL_CONTAINER" >/dev/null 2>&1 || true; }
+
+# Foreground process of the service in container mode. Same binary, user, network,
+# and paths as a direct install, so updates, rollback, and mode changes move no data.
+run_panel() {
+    local line key path mounted=$'\n' endpoint socket
+    local -a args
+    ENGINE=$(setting MCM_CONTAINER_RUNTIME)
+    check_config_paths
+    # The service journal already keeps the output.
+    args=(run --rm --name "$PANEL_CONTAINER" --network host --log-driver none --security-opt label=disable
+        --volume "$BIN_DIR/mcm:/usr/local/bin/mcm:ro" --volume /etc/localtime:/etc/localtime:ro)
+    while IFS= read -r path; do
+        case "$mounted" in *$'\n'"$path"$'\n'*) continue ;; esac
+        mounted+="$path"$'\n'
+        if [[ -d "$path" ]]; then args+=(--volume "$path:$path"); else args+=(--volume "$path:$path:ro"); fi
+    done < <(panel_paths)
+    endpoint=$(setting MCM_CONTAINER_HOST)
+    [[ -n "$endpoint" ]] || endpoint=$(default_endpoint)
+    socket="${endpoint#unix://}"
+    if [[ "$socket" == /* ]]; then args+=(--volume "$socket:$socket"); fi
+    if [[ "$ENGINE" == podman ]]; then
+        args+=(--userns keep-id)
+    else
+        args+=(--user "$(id -u):$(id -g)")
+        [[ ! -S "$socket" ]] || args+=(--group-add "$(stat -c %g "$socket")")
+    fi
+    # systemd has loaded the settings. Passing names alone keeps secrets out of
+    # the process list.
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        key="${line%%=*}"
+        if [[ "$line" == *=* && "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then args+=(--env "$key"); fi
+    done < "$CONFIG"
+    args+=(--env "MCM_CONTAINER_HOST=$endpoint")
+    remove_panel
+    exec "$ENGINE" "${args[@]}" "$PANEL_IMAGE" /usr/local/bin/mcm
+}
+
+default_endpoint() {
+    if [[ "$ENGINE" == podman ]]; then
+        printf 'unix://%s/podman/podman.sock' "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+    else
+        printf '%s' "${DOCKER_HOST:-unix:///var/run/docker.sock}"
+    fi
+}
+
 prepare_config() {
-    local data_dir="$1" port="$2" backup_dir="$3"
+    local data_dir="$1" port="$2" backup_dir="$3" panel="${4:-}"
     mkdir -p "$CONFIG_DIR" "$BIN_DIR" "$UNIT_DIR"
     touch "$CONFIG"
     chmod 600 "$CONFIG"
@@ -627,13 +730,8 @@ prepare_config() {
     [[ -z "$backup_dir" ]] || set_setting MCM_BACKUP_DIR "$backup_dir"
     [[ -z "$port" ]] || set_setting MCM_ADDR ":$port"
     [[ -n "$(setting MCM_ADDR)" ]] || set_setting MCM_ADDR :8080
-    if [[ -z "$(setting MCM_CONTAINER_HOST)" ]]; then
-        if [[ "$ENGINE" == podman ]]; then
-            set_setting MCM_CONTAINER_HOST "unix://${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/podman/podman.sock"
-        else
-            set_setting MCM_CONTAINER_HOST "${DOCKER_HOST:-unix:///var/run/docker.sock}"
-        fi
-    fi
+    [[ -z "$panel" ]] || set_setting MCM_PANEL_MODE "$panel"
+    [[ -n "$(setting MCM_CONTAINER_HOST)" ]] || set_setting MCM_CONTAINER_HOST "$(default_endpoint)"
     check_config_paths
 }
 
@@ -681,7 +779,16 @@ write_unit() {
         fi
         say ''
         say '[Service]'
-        printf 'ExecStart=%s\n' "$(unit_exec_path "$BIN_DIR/mcm")"
+        if in_container; then
+            printf 'ExecStart=%s run-panel\n' "$(unit_exec_path "$BIN_DIR/mcmctl")"
+            # Only the engine's client belongs to this unit; it passes the stop
+            # signal on. Remove the container if the client had to be killed.
+            printf 'ExecStopPost=-%s remove-panel\n' "$(unit_exec_path "$BIN_DIR/mcmctl")"
+            printf 'Environment="MCM_BIN_DIR=%s"\n' "$(unit_path "$BIN_DIR")"
+            say 'KillMode=mixed'
+        else
+            printf 'ExecStart=%s\n' "$(unit_exec_path "$BIN_DIR/mcm")"
+        fi
         printf 'EnvironmentFile=%s\n' "$(unit_path "$CONFIG")"
         printf 'Environment="XDG_CONFIG_HOME=%s"\n' "$(unit_path "$(dirname -- "$CONFIG_DIR")")"
         printf 'WorkingDirectory=%s\n' "$(unit_path "$HOME")"
@@ -829,7 +936,7 @@ ensure_path() {
 }
 
 install_app() {
-    local requested_engine="" data_dir="" backup_dir="" port="" flag interactive=auto quick=false staged_config url
+    local requested_engine="" panel="" data_dir="" backup_dir="" port="" flag interactive=auto quick=false staged_config url
     while (($#)); do
         flag="$1"; shift
         case "$flag" in
@@ -840,11 +947,14 @@ install_app() {
                 continue
                 ;;
             --help|-h) usage; return 0 ;;
-            --runtime|--data-dir|--backup-dir|--port) (($#)) || die "Missing value for $flag" ;;
+            --runtime|--panel|--data-dir|--backup-dir|--port) (($#)) || die "Missing value for $flag" ;;
             *) die "Unknown option: $flag" ;;
         esac
         case "$flag" in
             --runtime) requested_engine="$1" ;;
+            --panel)
+                panel="$1"
+                [[ "$panel" == host || "$panel" == container ]] || die 'Panel must be host or container.' ;;
             --data-dir) data_dir="$1"; absolute_path "$data_dir" ;;
             --backup-dir) backup_dir="$1"; absolute_path "$backup_dir" ;;
             --port)
@@ -876,8 +986,9 @@ install_app() {
         [[ -z "$port" ]] || set_setting MCM_ADDR ":$port"
         # An explicit flag takes priority as the runtime prompt's default.
         [[ -z "$requested_engine" ]] || set_setting MCM_CONTAINER_RUNTIME "$requested_engine"
+        [[ -z "$panel" ]] || set_setting MCM_PANEL_MODE "$panel"
         if [[ "$quick" == true ]]; then quick_config; else guided_config; fi
-        data_dir=""; backup_dir=""; port=""
+        data_dir=""; backup_dir=""; port=""; panel=""
     else
         say 'Using unattended setup. Run install --interactive for guided configuration.'
     fi
@@ -887,8 +998,9 @@ install_app() {
         die "A panel container named mcm is running. Stop it with '$ENGINE stop mcm', then retry with --data-dir pointing to its existing host data directory."
     fi
     say 'Installation 2/5 - Preparing settings and checking storage.'
-    prepare_config "$data_dir" "$port" "$backup_dir"
+    prepare_config "$data_dir" "$port" "$backup_dir" "$panel"
     say 'Installation 3/5 - Downloading images and building the panel.'
+    prepare_panel
     ensure_runtime_image
     build_app
     mkdir -p "$CONFIG_DIR/backups"
@@ -938,6 +1050,7 @@ install_app() {
 }
 
 configure_app() {
+    local previous_mode=host mode=host
     [[ -f "$CONFIG" ]] || die 'Run ./mcmctl install first.'
     if [[ $# == 1 && "$1" == --editor ]]; then
         exec "${EDITOR:-vi}" "$CONFIG"
@@ -946,11 +1059,18 @@ configure_app() {
     [[ -t 0 || $# == 1 ]] || die 'Guided config needs a terminal. Use config --interactive for piped answers, or config --editor for a text editor.'
     EXISTING_ENGINE=$(setting MCM_CONTAINER_RUNTIME)
     ENGINE="${EXISTING_ENGINE:-podman}"
+    ! in_container || previous_mode=container
     begin_config_edit
     guided_config
     prepare_config '' '' ''
+    prepare_panel
+    ! in_container || mode=container
     commit_config_edit
     say "Settings saved: $CONFIG"
+    if [[ "$mode" != "$previous_mode" && -f "$UNIT" ]]; then
+        write_unit
+        systemctl --user daemon-reload
+    fi
     say 'Changing storage paths does not move data. Restart the panel to apply saved settings.'
     if [[ -f "$UNIT" ]]; then
         ask_yes_no 'Restart MCM now to apply these settings?' false
@@ -1016,6 +1136,7 @@ update_app() {
         update_source
     fi
     update_progress build
+    prepare_panel
     ensure_runtime_image
     build_app
     if [[ -n "${MCM_UPDATE_COMMIT:-}" ]]; then
@@ -1069,6 +1190,9 @@ case "$command" in
         say "$(panel_url)" ;;
     logs) exec journalctl --user -u mcm.service -n 100 -f ;;
     config) configure_app "$@" ;;
+    # Internal: used by the service when the panel runs in a container.
+    run-panel) run_panel ;;
+    remove-panel) ENGINE=$(setting MCM_CONTAINER_RUNTIME); remove_panel ;;
     enable) enable_boot ;;
     disable) systemctl --user disable mcm.service ;;
     backup)

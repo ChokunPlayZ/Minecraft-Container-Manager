@@ -233,3 +233,14 @@ func TestInterruptedJobAndBoundedLog(t *testing.T) {
 		t.Fatal("did not persist interrupted result")
 	}
 }
+
+func TestContainerPanelExplainsHowToUpdate(t *testing.T) {
+	t.Setenv("MCM_PANEL_MODE", "container")
+	status, err := New().Status(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Supported || !strings.Contains(status.Reason, "mcmctl update") {
+		t.Fatalf("status = %+v", status)
+	}
+}

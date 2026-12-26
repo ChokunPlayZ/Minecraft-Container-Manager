@@ -28,9 +28,11 @@ test-deploy:
 # Really installs the working tree on a bare system in Docker. Takes minutes.
 IMAGE ?= ubuntu:24.04
 ACCOUNT ?= root
+ENGINE ?= podman
+PANEL ?= host
 .PHONY: test-install
 test-install:
-	deploy/tests/fresh-machine.sh $(IMAGE) $(ACCOUNT)
+	deploy/tests/fresh-machine.sh $(IMAGE) $(ACCOUNT) $(ENGINE) $(PANEL)
 
 lint:
 	go vet ./...

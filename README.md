@@ -21,9 +21,16 @@ space. Tested on Ubuntu 24.04, Debian 12, and Fedora.
 
 ### 1. Answer a few questions
 
-The installer lists what it will change and waits for your approval. It then asks
-for the panel port, where to keep your worlds, and whether to show real player IPs.
-Press Enter to accept each suggestion.
+The installer first asks two things:
+
+- **Podman or Docker** for running your Minecraft servers. Podman is suggested because
+  it needs no administrator rights. Either one is installed if it is missing.
+- **Where the panel runs**: directly on the machine, or in a container. See
+  [which to choose](#run-the-panel-directly-or-in-a-container).
+
+It then lists what it will change and waits for your approval. Last, it asks for the
+panel port, where to keep your worlds, and, with Podman, whether to show real player
+IPs. Press Enter to accept each suggestion.
 
 ![The installer listing its plan, preparing the machine, and asking the quick setup questions](docs/images/install-setup.png)
 
@@ -51,11 +58,13 @@ installer offers to open them in `ufw` or `firewalld` on the machine itself.
 
 ### What the installer does
 
-- Installs Podman, Git, and the other packages it needs. It uses Docker instead
-  when that already works for your user and Podman is not installed.
+- Installs Podman or Docker, Git, and the other packages it needs.
+- With Docker, starts it at boot and adds your user to the `docker` group. Members of
+  that group can control the whole machine, like an administrator.
 - Runs MCM as your user. If you are logged in as root, it creates an account named
   `mcm`, because the panel never runs as root.
-- Prepares that user for rootless containers and starts MCM at boot.
+- With Podman, prepares that user for rootless containers.
+- Starts MCM at boot.
 - Downloads the source to `~/.local/share/mcm-source` and builds it. Go, Node.js,
   and pnpm run inside the build container, so they are not installed.
 - Adds the `mcmctl` command, ready to use in the terminal you already have open.
@@ -76,9 +85,26 @@ curl -fsSL https://raw.githubusercontent.com/ChokunPlayZ/Minecraft-Container-Man
 | `--port PORT` | Sets the web panel port. |
 | `--data-dir DIR` | Sets the folder for servers and worlds. |
 | `--backup-dir DIR` | Keeps backups in another folder or on another disk. |
-| `--runtime docker` | Uses Docker, which must already be installed. |
+| `--runtime podman` or `docker` | Chooses the container engine. The default is Podman, or Docker when only that is already set up. |
+| `--panel host` or `container` | Runs the panel directly on the machine (default) or in a container. |
 | `--user NAME` | Chooses the account that runs MCM when installing as root. |
 | `--open-firewall` | Opens the ports in `ufw` or `firewalld` without asking. |
+
+### Run the panel directly or in a container
+
+Minecraft servers always run in containers. This choice is only about the panel:
+
+| | Directly (default) | In a container |
+| --- | --- | --- |
+| Update from the web page | Yes | No, run `mcmctl update` |
+| Panel files it can reach | Everything your user can | Its data, backup, and certificate paths |
+| Settings, worlds, and `mcmctl` commands | Same | Same |
+
+A containerized panel still controls Podman or Docker, so do not rely on it as a
+security boundary. It appears as `mcm-panel` in `podman ps` or `docker ps`.
+
+To switch later, run `mcmctl config` and change **Where the panel runs** in step 1,
+then restart. Nothing is moved, and your Minecraft servers keep running.
 
 ### Install from a checkout
 
@@ -136,8 +162,8 @@ that step. Keep the source checkout: `update` uses its current Git branch.
 
 See [installation and operations](docs/operations.md) for prerequisites,
 configuration, updates, backups, rollback, and troubleshooting. The Compose
-instructions below are alternatives for people who want to run the panel in
-a container.
+instructions below are alternatives for people who manage their containers with
+Compose, or who use macOS.
 
 ---
 
@@ -607,6 +633,7 @@ service lifecycle and recovery commands.
 | `DOCKER_HOST` | Runtime-specific socket | API endpoint for Docker or Podman. Docker defaults to `unix:///var/run/docker.sock`; Podman defaults are described above. |
 | `MCM_CONTAINER_RUNTIME` | `docker` | Container engine: `docker` or `podman`. |
 | `MCM_CONTAINER_HOST` | *(empty)* | API endpoint override for either engine; takes priority over `DOCKER_HOST`. |
+| `MCM_PANEL_MODE` | `host` | Installations managed by `mcmctl` only: run the panel directly (`host`) or in a container (`container`). Change it with `mcmctl config`. |
 | `CONTAINER_HOST` | *(empty)* | Podman endpoint fallback when `MCM_CONTAINER_HOST` and `DOCKER_HOST` are unset. |
 | `MCM_PODMAN_SOCKET` | `/run/podman/podman.sock` | Absolute host socket path mounted by `podman-compose.yml`, without `unix://`; set explicitly for rootless or VM deployments. |
 | `MCM_PODMAN_PASTA` | `false` | Use pasta to preserve source IPs on rootless Podman containers with a published game port. Those containers run outside the shared bridge. |
