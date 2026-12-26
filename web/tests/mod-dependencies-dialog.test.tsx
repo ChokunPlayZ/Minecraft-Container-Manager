@@ -22,6 +22,7 @@ describe('ModDependenciesDialog Component', () => {
       isLibrary: true,
       alreadyInstalled: false,
       filename: 'sodium-fabric-0.5.8.jar',
+      downloadUrl: 'https://cdn.example.test/sodium-fabric-0.5.8.jar',
       fileSize: 1048576,
     },
     {
@@ -34,6 +35,7 @@ describe('ModDependenciesDialog Component', () => {
       isLibrary: true,
       alreadyInstalled: false,
       filename: 'cloth-config-10.0.jar',
+      downloadUrl: 'https://cdn.example.test/cloth-config-10.0.jar',
       fileSize: 524288,
     },
     {
@@ -46,6 +48,7 @@ describe('ModDependenciesDialog Component', () => {
       isLibrary: false,
       alreadyInstalled: false,
       filename: 'modmenu-7.0.1.jar',
+      downloadUrl: 'https://cdn.example.test/modmenu-7.0.1.jar',
       fileSize: 204800,
     },
     {
@@ -187,6 +190,29 @@ describe('ModDependenciesDialog Component', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a dependency without a compatible download as unavailable', () => {
+    const onConfirm = vi.fn();
+    render(
+      <ModDependenciesDialog
+        isOpen={true}
+        primaryMod={primaryMod}
+        dependencies={[{ ...dependencies[0], downloadUrl: undefined }, dependencies[1]]}
+        onConfirmInstall={onConfirm}
+        onSkipAndInstallPrimaryOnly={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole('alert')).toHaveTextContent('No compatible download for required Sodium');
+    fireEvent.click(screen.getByRole('button', { name: 'Select all' }));
+    const sodium = screen.getByRole('checkbox', { name: 'Install Sodium' });
+    expect(sodium).toBeDisabled();
+    expect(sodium).not.toBeChecked();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Install 2 Mods anyway' }));
+    expect(onConfirm.mock.calls[0][0]).toEqual([dependencies[1]]);
   });
 
   it('shows satisfied dependencies details when toggled', () => {

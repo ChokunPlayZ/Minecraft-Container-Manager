@@ -50,6 +50,7 @@ import { ModDependenciesDialog } from './mod-dependencies-dialog';
 import {
   resolveModrinthDependencies,
   type ResolvedDependency,
+  describeDependencyInstall,
 } from '../api/mod-dependencies';
 import { PluginCard, PluginEmptyState, PluginGridSkeleton } from './plugin-card';
 import { useModal } from './ui/modal';
@@ -501,6 +502,7 @@ export function ModrinthBrowser({
       }
 
       // 2. Install each selected dependency
+      let installedCount = 0;
       for (let i = 0; i < selectedDeps.length; i++) {
         const dep = selectedDeps[i];
         if (!dep.downloadUrl || !dep.filename) continue;
@@ -533,6 +535,7 @@ export function ModrinthBrowser({
               { projectId: dep.id, projectSlug: dep.slug, provider: 'modrinth', releaseType: dep.releaseType, versionId: dep.versionId },
             );
 
+        installedCount += 1;
         recordInstalled(downloadedDep, { provider: 'modrinth', projectId: dep.id, projectSlug: dep.slug });
         onModInstalled(downloadedDep);
         if (depExistingMod && depExistingMod.file !== downloadedDep.file) {
@@ -543,10 +546,7 @@ export function ModrinthBrowser({
 
       setNotification({
         type: 'success',
-        text:
-          selectedDeps.length > 0
-            ? `Successfully installed ${primaryMod.title} and ${selectedDeps.length} dependencies`
-            : `Installed ${primaryMod.title}`,
+        text: describeDependencyInstall(primaryMod.title, installedCount, dependencyPrompt.dependencies),
       });
       setDependencyPrompt(null);
     } catch (err: unknown) {

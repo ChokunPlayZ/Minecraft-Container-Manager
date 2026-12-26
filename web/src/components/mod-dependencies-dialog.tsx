@@ -11,7 +11,7 @@ import {
   ShieldAlert,
   X,
 } from 'lucide-react';
-import type { ResolvedDependency } from '../api/mod-dependencies';
+import { isInstallableDependency, type ResolvedDependency } from '../api/mod-dependencies';
 import { formatFileSize } from '../api/modrinth';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
@@ -49,20 +49,18 @@ export function ModDependenciesDialog({
 }: ModDependenciesDialogProps) {
   const missingDeps = dependencies.filter((d) => !d.alreadyInstalled);
   const satisfiedDeps = dependencies.filter((d) => d.alreadyInstalled);
+  const availableDeps = missingDeps.filter(isInstallableDependency);
+  const unavailableRequired = missingDeps.filter(
+    (d) => d.dependencyType === 'required' && !isInstallableDependency(d),
+  );
 
   // By default, select all required missing dependencies + libraries
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => {
     const initial = new Set<string>();
-    for (const d of missingDeps) {
-      if (d.dependencyType === 'required' || d.isLibrary) {
-        initial.add(d.id);
-      }
-    }
+    const needed = missingDeps.filter((d) => d.dependencyType === 'required' || d.isLibrary);
     // If no required deps, select all missing by default
-    if (initial.size === 0) {
-      for (const d of missingDeps) {
-        initial.add(d.id);
-      }
+    for (const d of needed.length > 0 ? needed : missingDeps) {
+      if (isInstallableDependency(d)) initial.add(d.id);
     }
     return initial;
   });
@@ -89,7 +87,7 @@ export function ModDependenciesDialog({
 
   const selectAll = () => {
     if (isInstalling) return;
-    setSelectedIds(new Set(missingDeps.map((d) => d.id)));
+    setSelectedIds(new Set(availableDeps.map((d) => d.id)));
   };
 
   const deselectAll = () => {
@@ -97,7 +95,7 @@ export function ModDependenciesDialog({
     setSelectedIds(new Set());
   };
 
-  const selectedDependencies = missingDeps.filter((d) => selectedIds.has(d.id));
+  const selectedDependencies = availableDeps.filter((d) => selectedIds.has(d.id));
   const totalToInstall = 1 + selectedDependencies.length; // primary mod + chosen dependencies
   const requiredCount = missingDeps.filter((d) => d.dependencyType === 'required').length;
 
@@ -248,37 +246,55 @@ export function ModDependenciesDialog({
                   </div>
                 </div>
 
+                {unavailableRequired.length > 0 && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-300"
+                  >
+                    <ShieldAlert className="h-4 w-4 shrink-0" />
+                    <p>
+                      No compatible download for required {unavailableRequired.map((d) => d.title).join(', ')}.{' '}
+                      {primaryMod.title} may not work until you add {unavailableRequired.length === 1 ? 'it' : 'them'} yourself.
+                    </p>
+                  </div>
+                )}
+
                 <div className="space-y-2">
                   {missingDeps.map((dep) => {
-                    const isSelected = selectedIds.has(dep.id);
+                    const unavailable = !isInstallableDependency(dep);
+                    const isSelected = !unavailable && selectedIds.has(dep.id);
 
                     return (
                       <div
                         key={dep.id}
                         role="checkbox"
                         aria-checked={isSelected}
-                        tabIndex={0}
-                        onClick={() => toggleDep(dep.id)}
+                        aria-disabled={unavailable}
+                        tabIndex={unavailable ? -1 : 0}
+                        onClick={() => { if (!unavailable) toggleDep(dep.id); }}
                         onKeyDown={(e) => {
-                          if (e.key === ' ' || e.key === 'Enter') {
+                          if (!unavailable && (e.key === ' ' || e.key === 'Enter')) {
                             e.preventDefault();
                             toggleDep(dep.id);
                           }
                         }}
-                        className={`group flex items-start gap-3 rounded-xl border p-3 text-xs transition-colors cursor-pointer ${
-                          isSelected
-                            ? 'border-primary/50 bg-primary/5 '
-                            : 'border-border/60 bg-background/50 hover:border-border hover:bg-secondary/20'
+                        className={`group flex items-start gap-3 rounded-xl border p-3 text-xs transition-colors ${
+                          unavailable
+                            ? 'cursor-not-allowed border-dashed border-border/60 bg-muted/40'
+                            : isSelected
+                              ? 'cursor-pointer border-primary/50 bg-primary/5 '
+                              : 'cursor-pointer border-border/60 bg-background/50 hover:border-border hover:bg-secondary/20'
                         }`}
                       >
                         <div className="pt-0.5 shrink-0">
                           <input
                             type="checkbox"
                             checked={isSelected}
+                            disabled={unavailable}
                             onClick={(e) => e.stopPropagation()}
                             onChange={() => toggleDep(dep.id)}
                             aria-label={`Install ${dep.title}`}
-                            className="h-4 w-4 rounded border-input text-primary focus:ring-primary cursor-pointer"
+                            className="h-4 w-4 rounded border-input text-primary focus:ring-primary cursor-pointer disabled:cursor-not-allowed"
                           />
                         </div>
 
@@ -309,6 +325,11 @@ export function ModDependenciesDialog({
                             ) : (
                               <Badge variant="secondary" className="text-[11px] px-1.5 py-0">
                                 Optional
+                              </Badge>
+                            )}
+                            {unavailable && (
+                              <Badge variant="outline" className="text-[11px] px-1.5 py-0">
+                                Unavailable
                               </Badge>
                             )}
                             {dep.isLibrary && (
@@ -436,6 +457,7 @@ export function ModDependenciesDialog({
               {selectedDependencies.length > 0
                 ? `Install ${totalToInstall} Mods`
                 : `Install ${primaryMod.title}`}
+              {unavailableRequired.length > 0 && ' anyway'}
             </Button>
           </div>
         </div>
