@@ -1,7 +1,7 @@
 import { canSwitchModChannel, modChannelLabel, normalizeModChannel } from '../api/mod-channels';
 import { ModChannelBadge, ModChannelFilter } from './mod-channel-filter';
 import { DialogBackdrop } from './ui/dialog-backdrop';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
@@ -61,6 +61,7 @@ export function ModJarPickerDialog({
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [deleteOldJar, setDeleteOldJar] = useState(true);
   const [installedReleaseType, setInstalledReleaseType] = useState<string>();
+  const uploadInput = useRef<HTMLInputElement>(null);
 
   // Load available jar versions whenever dialog opens or mod changes
   useEffect(() => {
@@ -552,21 +553,29 @@ export function ModJarPickerDialog({
                     Select a .jar file from your computer to replace <span className="font-mono text-foreground font-medium">{mod.file}</span>.
                   </p>
                 </div>
-                <label className="cursor-pointer shrink-0">
-                  <span className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground  hover:bg-primary/90 transition-colors">
-                    Choose .jar File
-                  </span>
-                  <input
-                    type="file"
-                    accept=".jar"
-                    disabled={isUpdating}
-                    className="hidden"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) void handleUploadJar(f);
-                    }}
-                  />
-                </label>
+                <button
+                  type="button"
+                  disabled={isUpdating}
+                  onClick={() => uploadInput.current?.click()}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary/90 transition-colors disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+                >
+                  Choose .jar File
+                </button>
+                <input
+                  ref={uploadInput}
+                  type="file"
+                  accept=".jar"
+                  disabled={isUpdating}
+                  className="sr-only"
+                  tabIndex={-1}
+                  aria-label="Upload replacement .jar"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void handleUploadJar(f);
+                    // Allow choosing the same file again after an error.
+                    e.target.value = '';
+                  }}
+                />
               </div>
 
               {uploadProgress !== null && (

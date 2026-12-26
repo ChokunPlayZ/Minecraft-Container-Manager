@@ -1,5 +1,5 @@
 import { DialogBackdrop } from './ui/dialog-backdrop';
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -131,6 +131,7 @@ export function CreateServerDialog({
 
   // Modpack file upload state
   const [modpackFile, setModpackFile] = useState<File | null>(null);
+  const modpackInput = useRef<HTMLInputElement>(null);
   const [modpackManifest, setModpackManifest] = useState<ModpackManifest | null>(null);
   const [inspectingModpack, setInspectingModpack] = useState(false);
   const [inspectProgress, setInspectProgress] = useState<number | null>(null);
@@ -965,16 +966,11 @@ export function CreateServerDialog({
               {/* MODE 2: UPLOAD MODPACK ARCHIVE */}
               {createMode === 'modpack' && (
                 <div className="space-y-3">
-                  <label className="flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-border/80 bg-secondary/20 p-5 text-center hover:bg-secondary/40 hover:border-primary/50 cursor-pointer transition-colors">
-                    <input
-                      type="file"
-                      accept=".mrpack,.zip"
-                      className="hidden"
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        if (f) void onModpackSelected(f);
-                      }}
-                    />
+                  <button
+                    type="button"
+                    onClick={() => modpackInput.current?.click()}
+                    className="flex w-full flex-col items-center justify-center rounded-xl border-2 border-dashed border-border/80 bg-secondary/20 p-5 text-center hover:bg-secondary/40 hover:border-primary/50 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+                  >
                     <UploadCloud className="h-6 w-6 text-primary mb-1.5" />
                     <span className="text-xs font-bold text-foreground">
                       {modpackFile ? modpackFile.name : 'Choose or drop modpack archive (.mrpack, .zip)'}
@@ -982,7 +978,21 @@ export function CreateServerDialog({
                     <span className="text-[11px] text-muted-foreground mt-0.5">
                       Auto-detects software (Fabric/Forge), Minecraft version, and RAM
                     </span>
-                  </label>
+                  </button>
+                  <input
+                    ref={modpackInput}
+                    type="file"
+                    accept=".mrpack,.zip"
+                    className="sr-only"
+                    tabIndex={-1}
+                    aria-label="Modpack archive"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void onModpackSelected(f);
+                      // Allow choosing the same file again after an error.
+                      e.target.value = '';
+                    }}
+                  />
 
                   {inspectingModpack && (
                     <div className="rounded-xl border border-primary/20 bg-primary/5 p-3.5 animate-fadeIn">
