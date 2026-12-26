@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/mcm-panel/mcm/internal/checkcache"
+	"github.com/mcm-panel/mcm/internal/outbound"
 )
 
 var (
@@ -91,6 +92,7 @@ type ProxyResponse struct {
 // Service manages proxying, caching, deduplication, and rate limiting.
 type Service struct {
 	client       *http.Client
+	downloads    *http.Client // for URLs that users can influence
 	domainsMu    sync.Mutex
 	domains      map[string]*domainState
 	cacheMu      sync.RWMutex
@@ -108,15 +110,34 @@ func NewService() *Service {
 			// Catalog requests carry shared credentials; never forward them on redirects.
 			CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
 		},
-		domains:  make(map[string]*domainState),
-		cache:    make(map[string]*cacheEntry),
-		inFlight: make(map[string]*singleflightCall),
+		downloads: newDownloadClient(),
+		domains:   make(map[string]*domainState),
+		cache:     make(map[string]*cacheEntry),
+		inFlight:  make(map[string]*singleflightCall),
 	}
 }
 
-// SetClient overrides the HTTP client, useful for tests.
+func newDownloadClient() *http.Client {
+	c := outbound.NewClient(30 * time.Second)
+	c.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
+	return c
+}
+
+// SetClient overrides the catalog and download clients, useful for tests.
 func (s *Service) SetClient(c *http.Client) {
 	s.client = c
+	s.downloads = c
+}
+
+// DownloadClient returns a copy of the client for URLs that users can
+// influence, so callers may adjust its timeout and redirect policy. It only
+// reaches public addresses.
+func (s *Service) DownloadClient() *http.Client {
+	if s == nil || s.downloads == nil {
+		return newDownloadClient()
+	}
+	c := *s.downloads
+	return &c
 }
 
 // Client returns the HTTP client used for requests.

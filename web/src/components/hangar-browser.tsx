@@ -16,10 +16,12 @@ import {
 import { api, ApiError } from '../api/client';
 import {
   findInstalledHangarProject,
+  getHangarDownload,
+  getHangarPlatform,
   getHangarVersions,
   HANGAR_CATEGORIES,
+  HANGAR_PLATFORM_LABELS,
   HANGAR_SORT_OPTIONS,
-  isHangarProjectInstalled,
   isHangarVersionInstalled,
   searchHangar,
 } from '../api/hangar';
@@ -38,6 +40,7 @@ import { Input } from './ui/input';
 import { ModUpdateDialog } from './mod-update-dialog';
 import { PluginCard, PluginEmptyState, PluginGridSkeleton } from './plugin-card';
 import { useModal } from './ui/modal';
+import { useInstalledMods } from '../lib/use-installed-mods';
 
 interface HangarBrowserProps {
   server: Server;
@@ -60,12 +63,14 @@ function installedChannel(mod: Mod | undefined, versions: HangarVersion[]): stri
 
 export function HangarBrowser({
   server,
-  installedMods,
+  installedMods: reportedMods,
   updates,
   onOpenPicker,
   onModInstalled,
   onModDeleted,
 }: HangarBrowserProps) {
+  const { installedMods, recordInstalled, forgetInstalled } = useInstalledMods(reportedMods);
+  const platform = getHangarPlatform(server.server_type);
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState('all');
   const [sort, setSort] = useState<'-downloads' | '-stars' | '-views' | '-updated' | '-newest'>('-downloads');
@@ -77,7 +82,6 @@ export function HangarBrowser({
   const [error, setError] = useState<string | null>(null);
 
   const [installingId, setInstallingId] = useState<string | null>(null);
-  const [installedSlugs, setInstalledSlugs] = useState<Set<string>>(new Set());
   const [notification, setNotification] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
   // Version picker modal
@@ -107,6 +111,7 @@ export function HangarBrowser({
       const currentOffset = resetOffset ? 0 : offsetRef.current;
       if (resetOffset) {
         setLoading(true);
+        setLoadingMore(false);
         setError(null);
         offsetRef.current = 0;
       } else {
@@ -119,13 +124,14 @@ export function HangarBrowser({
             query,
             category,
             sort,
-            platform: 'PAPER',
+            platform,
             limit: 20,
             offset: currentOffset,
           },
           controller.signal,
         );
 
+        if (controller.signal.aborted) return;
         if (resetOffset) {
           setResults(data.result);
           offsetRef.current = data.result.length;
@@ -135,15 +141,18 @@ export function HangarBrowser({
         }
         setTotalCount(data.pagination.count);
       } catch (err: unknown) {
-        if (err instanceof Error && err.name === 'AbortError') return;
+        if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) return;
         setError(err instanceof Error ? err.message : 'Failed to search Hangar');
       } finally {
-        isFetchingRef.current = false;
-        setLoading(false);
-        setLoadingMore(false);
+        // A newer search owns the loading state once it has replaced this one.
+        if (abortControllerRef.current === controller) {
+          isFetchingRef.current = false;
+          setLoading(false);
+          setLoadingMore(false);
+        }
       }
     },
-    [query, category, sort],
+    [query, category, sort, platform],
   );
 
   useEffect(() => {
@@ -237,7 +246,6 @@ export function HangarBrowser({
     build: { releaseType: string; versionId: string; allowChannelSwitch?: boolean };
     projectId?: string;
     projectSlug?: string;
-    projectName?: string;
   } | null>(null);
 
   function findExistingOldJar(
@@ -270,7 +278,6 @@ export function HangarBrowser({
     title: string,
     projectId?: string,
     projectSlug?: string,
-    projectName?: string,
     build?: { releaseType: string; versionId: string; allowChannelSwitch?: boolean },
     deleteOldMod?: Mod,
   ) {
@@ -284,20 +291,11 @@ export function HangarBrowser({
         provider: 'hangar',
           ...build,
       });
+      recordInstalled(mod, { provider: 'hangar', projectId, projectSlug });
       onModInstalled(mod);
       if (deleteOldMod && deleteOldMod.file !== mod.file) {
+        forgetInstalled(deleteOldMod.file);
         onModDeleted?.(deleteOldMod.name);
-      }
-
-      if (projectSlug || projectName) {
-        setInstalledSlugs(
-          (prev) =>
-            new Set([
-              ...prev,
-              ...(projectSlug ? [projectSlug] : []),
-              ...(projectName ? [projectName.toLowerCase()] : []),
-            ]),
-        );
       }
       setNotification({
         type: 'success',
@@ -329,15 +327,8 @@ export function HangarBrowser({
 
     try {
       await api.deleteMod(server.id, mod.name);
+      forgetInstalled(mod.file);
       onModDeleted?.(mod.name);
-      if (selectedProject) {
-        setInstalledSlugs((prev) => {
-          const next = new Set(prev);
-          next.delete(selectedProject.namespace.slug);
-          next.delete(selectedProject.name.toLowerCase());
-          return next;
-        });
-      }
       setNotification({
         type: 'success',
         text: `Deleted ${mod.file} from server`,
@@ -350,13 +341,6 @@ export function HangarBrowser({
     }
   }
 
-  function hangarDownload(version: HangarVersion) {
-    const platform = server.server_type === 'waterfall' || server.server_type === 'bungeecord' ? 'WATERFALL' : 'PAPER';
-    const gameVersions = version.platformDependencies?.[platform];
-    if (server.version && gameVersions?.length && !gameVersions.includes(server.version)) return undefined;
-    return version.downloads?.[platform];
-  }
-
   async function handleOneClickInstall(project: HangarProject) {
     setInstallingId(project.namespace.slug);
     setError(null);
@@ -365,7 +349,7 @@ export function HangarBrowser({
       const installed = findInstalledHangarProject(project, installedMods);
       const preferred = installedChannel(installed, []);
       const matches = (version: HangarVersion, channel: string) =>
-        buildChannel(version) === channel && Boolean(hangarDownload(version)?.downloadUrl);
+        buildChannel(version) === channel && Boolean(getHangarDownload(version, server)?.downloadUrl);
       const vers = await getHangarVersions(project.namespace.slug, {
         allPages: true,
         stopWhen: !installed || installed.release_type ? (version) => matches(version, preferred) : undefined,
@@ -383,7 +367,7 @@ export function HangarBrowser({
       }
 
       const build = { releaseType: buildChannel(latest), versionId: latest.name };
-      const download = hangarDownload(latest);
+      const download = getHangarDownload(latest, server);
       if (!download?.downloadUrl || !download?.fileInfo?.name) {
         throw new Error('No direct download jar available for this release.');
       }
@@ -399,7 +383,6 @@ export function HangarBrowser({
           targetFilename: download.fileInfo.name,
           projectId: String(project.id),
           projectSlug: project.namespace.slug,
-          projectName: project.name,
         });
         return;
       }
@@ -410,7 +393,6 @@ export function HangarBrowser({
         project.name,
         String(project.id),
         project.namespace.slug,
-        project.name,
         build,
       );
     } catch (err: unknown) {
@@ -423,7 +405,7 @@ export function HangarBrowser({
   }
 
   async function handleInstallVersion(version: HangarVersion, projectTitle: string) {
-    const download = hangarDownload(version);
+    const download = getHangarDownload(version, server);
     if (!download?.downloadUrl || !download?.fileInfo?.name) {
       setNotification({ type: 'error', text: 'No download URL available for this version.' });
       return;
@@ -446,7 +428,6 @@ export function HangarBrowser({
         targetFilename: download.fileInfo.name,
         projectId: selectedProject ? String(selectedProject.id) : undefined,
         projectSlug: selectedProject?.namespace.slug,
-        projectName: selectedProject?.name,
       });
       return;
     }
@@ -457,17 +438,9 @@ export function HangarBrowser({
       projectTitle,
       selectedProject ? String(selectedProject.id) : undefined,
       selectedProject?.namespace.slug,
-      selectedProject?.name,
       build,
       switching ? selectedInstalled : undefined,
     );
-  }
-
-  function checkInstalled(project: HangarProject): boolean {
-    if (installedSlugs.has(project.namespace.slug) || installedSlugs.has(project.name.toLowerCase())) {
-      return true;
-    }
-    return isHangarProjectInstalled(project, installedMods);
   }
 
   return (
@@ -488,7 +461,6 @@ export function HangarBrowser({
               updatePrompt.projectTitle,
               updatePrompt.projectId,
               updatePrompt.projectSlug,
-              updatePrompt.projectName,
               updatePrompt.build,
               updatePrompt.existingMod,
             )
@@ -500,7 +472,6 @@ export function HangarBrowser({
               updatePrompt.projectTitle,
               updatePrompt.projectId,
               updatePrompt.projectSlug,
-              updatePrompt.projectName,
               updatePrompt.build,
             )
           }
@@ -643,7 +614,7 @@ export function HangarBrowser({
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {results.map((project) => {
             const installedProjectMod = findInstalledHangarProject(project, installedMods);
-            const isInstalled = Boolean(installedProjectMod) || checkInstalled(project);
+            const isInstalled = Boolean(installedProjectMod);
             const isInstalling = installingId === project.namespace.slug;
             const updateInfo = installedProjectMod ? updates?.[installedProjectMod.name] : undefined;
             const hasUpdate = Boolean(updateInfo);
@@ -670,7 +641,7 @@ export function HangarBrowser({
                 downloads={project.stats.downloads}
                 stars={project.stats.stars}
                 category={project.category.replace(/_/g, ' ')}
-                externalUrl={`https://hangar.papermc.io/${project.namespace.owner}/${project.namespace.slug}`}
+                externalUrl={`https://hangar.papermc.io/${encodeURIComponent(project.namespace.owner)}/${encodeURIComponent(project.namespace.slug)}`}
                 externalLabel="Hangar"
                 installLabel="Install Latest"
                 onInstall={() => void handleOneClickInstall(project)}
@@ -806,9 +777,9 @@ export function HangarBrowser({
                   const switching = Boolean(selectedInstalled && currentChannel !== channel);
                   const locked = switching && !canSwitchModChannel(currentChannel, channel);
 
-                  const download = hangarDownload(ver);
+                  const download = getHangarDownload(ver, server);
                   const filename = download?.fileInfo?.name;
-                  const isInstalled = isHangarVersionInstalled(ver, installedMods);
+                  const isInstalled = isHangarVersionInstalled(ver, installedMods, platform);
                   const isInstallingThis = installingId === ver.name;
 
                   return (
@@ -835,8 +806,8 @@ export function HangarBrowser({
                           {download?.fileInfo?.sizeBytes && (
                             <> · {formatFileSize(download.fileInfo.sizeBytes)}</>
                           )}
-                          {ver.platformDependencies?.PAPER && (
-                            <> · Paper {ver.platformDependencies.PAPER.join(', ')}</>
+                          {ver.platformDependencies?.[platform] && (
+                            <> · {HANGAR_PLATFORM_LABELS[platform]} {ver.platformDependencies[platform].join(', ')}</>
                           )}
                         </p>
                       </div>

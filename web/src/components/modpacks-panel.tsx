@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpCircle,
@@ -11,7 +11,7 @@ import {
   Trash2,
   UploadCloud,
 } from 'lucide-react';
-import { api, ApiError } from '../api/client';
+import { api, ApiError, curseForgeFileTargets } from '../api/client';
 import {
   getCurseForgeFiles,
 } from '../api/curseforge';
@@ -57,6 +57,9 @@ export function ModpacksPanel({
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [uploadStats, setUploadStats] = useState<{ fileName: string; loaded: number; total: number } | null>(null);
   const { confirm, dialog } = useModal();
+  const updateInput = useRef<HTMLInputElement>(null);
+  // Kept apart from the version list error, which replaces the upload controls.
+  const [uploadError, setUploadError] = useState<string | null>(null);
 
   // Modpack update state
   const [packVersions, setPackVersions] = useState<Array<{
@@ -101,18 +104,19 @@ export function ModpacksPanel({
         const files = await getCurseForgeFiles(Number(pack.project_id), { pageSize: 25 });
         const mapped = files
           .filter((f) => !!f.downloadUrl)
-          .map((f) => ({
-            id: String(f.id),
-            name: f.displayName || f.fileName,
-            version_number: f.displayName || f.fileName,
-            game_versions: f.gameVersions || [],
-            loaders: f.gameVersions?.filter((v) =>
-              ['forge', 'fabric', 'neoforge', 'quilt'].includes(v.toLowerCase())
-            ) || [],
-            release_type: f.releaseType === 1 ? 'release' : f.releaseType === 2 ? 'beta' : 'alpha',
-            date_published: f.fileDate,
-            downloadUrl: f.downloadUrl as string,
-          }));
+          .map((f) => {
+            const targets = curseForgeFileTargets(f.gameVersions);
+            return {
+              id: String(f.id),
+              name: f.displayName || f.fileName,
+              version_number: f.displayName || f.fileName,
+              game_versions: targets.minecraftVersions,
+              loaders: targets.loaders,
+              release_type: f.releaseType === 1 ? 'release' : f.releaseType === 2 ? 'beta' : 'alpha',
+              date_published: f.fileDate,
+              downloadUrl: f.downloadUrl as string,
+            };
+          });
         setPackVersions(mapped);
       } else {
         setPackVersions([]);
@@ -154,6 +158,7 @@ export function ModpacksPanel({
 
   async function handleFileSelect(file: File) {
     if (!installedModpack) return;
+    setUploadError(null);
     setUploadProgress(0);
     setUploadStats({ fileName: file.name, loaded: 0, total: file.size });
     try {
@@ -167,7 +172,7 @@ export function ModpacksPanel({
       });
       setDialogFile(file);
     } catch (err) {
-      setPackVersionsError(err instanceof Error ? err.message : 'Failed to inspect modpack archive');
+      setUploadError(err instanceof Error ? err.message : 'Failed to inspect modpack archive');
     } finally {
       setUploadProgress(null);
       setUploadStats(null);
@@ -407,6 +412,12 @@ export function ModpacksPanel({
               </span>
             </div>
 
+            {uploadError && (
+              <p role="alert" className="text-xs text-destructive">
+                {uploadError}
+              </p>
+            )}
+
             {loadingPackVersions ? (
               <div className="flex h-36 items-center justify-center gap-2 text-xs text-muted-foreground">
                 <Loader2 className="h-4 w-4 animate-spin text-primary" />
@@ -480,19 +491,28 @@ export function ModpacksPanel({
                     <p className="text-xs text-muted-foreground">
                       Have a newer <code>.mrpack</code> or <code>.zip</code> file for <strong>{installedModpack.name}</strong>?
                     </p>
-                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-primary/40 bg-primary/10 text-primary font-semibold text-xs cursor-pointer hover:bg-primary/20 transition-colors">
+                    <button
+                      type="button"
+                      onClick={() => updateInput.current?.click()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-primary/40 bg-primary/10 text-primary font-semibold text-xs cursor-pointer hover:bg-primary/20 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+                    >
                       <UploadCloud className="h-3.5 w-3.5" />
                       Upload Update File
-                      <input
-                        type="file"
-                        accept=".mrpack,.zip"
-                        className="hidden"
-                        onChange={(e) => {
-                          const f = e.target.files?.[0];
-                          if (f) void handleFileSelect(f);
-                        }}
-                      />
-                    </label>
+                    </button>
+                    <input
+                      ref={updateInput}
+                      type="file"
+                      accept=".mrpack,.zip"
+                      className="sr-only"
+                      tabIndex={-1}
+                      aria-label="Modpack update file"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) void handleFileSelect(f);
+                        // Allow choosing the same file again after an error.
+                        e.target.value = '';
+                      }}
+                    />
                   </div>
                 </div>
               </div>
@@ -523,19 +543,28 @@ export function ModpacksPanel({
                     <p className="text-xs text-muted-foreground max-w-md mx-auto">
                       To update <strong>{installedModpack.name}</strong>, upload an updated <code>.mrpack</code> or <code>.zip</code> archive.
                     </p>
-                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-primary/40 bg-primary/10 text-primary font-semibold text-xs cursor-pointer hover:bg-primary/20 transition-colors">
+                    <button
+                      type="button"
+                      onClick={() => updateInput.current?.click()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-primary/40 bg-primary/10 text-primary font-semibold text-xs cursor-pointer hover:bg-primary/20 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+                    >
                       <UploadCloud className="h-3.5 w-3.5" />
                       Choose Update File
-                      <input
-                        type="file"
-                        accept=".mrpack,.zip"
-                        className="hidden"
-                        onChange={(e) => {
-                          const f = e.target.files?.[0];
-                          if (f) void handleFileSelect(f);
-                        }}
-                      />
-                    </label>
+                    </button>
+                    <input
+                      ref={updateInput}
+                      type="file"
+                      accept=".mrpack,.zip"
+                      className="sr-only"
+                      tabIndex={-1}
+                      aria-label="Modpack update file"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) void handleFileSelect(f);
+                        // Allow choosing the same file again after an error.
+                        e.target.value = '';
+                      }}
+                    />
                   </>
                 )}
               </div>

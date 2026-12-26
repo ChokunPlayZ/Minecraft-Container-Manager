@@ -18,12 +18,26 @@ import (
 
 // validateArtifact checks the ZIP directory, every member CRC and declared hashes
 // before an artifact can replace an installed jar.
+// It opens by host path, so it is only for jars no container can touch.
 func validateArtifact(ctx context.Context, file string, hashes map[string]string) error {
-	zr, err := zip.OpenReader(file)
+	f, err := os.Open(file)
 	if err != nil {
 		return fmt.Errorf("%w: invalid JAR archive", ErrInvalidModName)
 	}
-	defer zr.Close()
+	defer f.Close()
+	return validateArtifactFile(ctx, f, hashes)
+}
+
+// validateArtifactFile is validateArtifact for an already opened jar.
+func validateArtifactFile(ctx context.Context, f *os.File, hashes map[string]string) error {
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	zr, err := zip.NewReader(f, info.Size())
+	if err != nil {
+		return fmt.Errorf("%w: invalid JAR archive", ErrInvalidModName)
+	}
 	if len(zr.File) == 0 || len(zr.File) > storage.MaxArchiveEntries {
 		return ErrInvalidModName
 	}
@@ -49,9 +63,9 @@ func validateArtifact(ctx context.Context, file string, hashes map[string]string
 			return fmt.Errorf("%w: corrupt or oversized JAR", ErrInvalidModName)
 		}
 	}
-	return verifyArtifactHashes(ctx, file, hashes)
+	return verifyArtifactHashes(ctx, f, info.Size(), hashes)
 }
-func verifyArtifactHashes(ctx context.Context, file string, hashes map[string]string) error {
+func verifyArtifactHashes(ctx context.Context, src io.ReaderAt, size int64, hashes map[string]string) error {
 	for algorithm, expected := range hashes {
 		if expected == "" {
 			continue
@@ -69,13 +83,7 @@ func verifyArtifactHashes(ctx context.Context, file string, hashes map[string]st
 		default:
 			continue
 		}
-		f, err := os.Open(file)
-		if err != nil {
-			return err
-		}
-		_, err = storage.Copy(ctx, h, f, maxDownloadBytes)
-		f.Close()
-		if err != nil {
+		if _, err := storage.Copy(ctx, h, io.NewSectionReader(src, 0, size), maxDownloadBytes); err != nil {
 			return err
 		}
 		if !strings.EqualFold(expected, hex.EncodeToString(h.Sum(nil))) {

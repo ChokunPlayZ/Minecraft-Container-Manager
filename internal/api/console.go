@@ -4,14 +4,17 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/docker/docker/pkg/stdcopy"
+	"github.com/mcm-panel/mcm/internal/servers"
 )
 
 // consoleLine is one parsed log line streamed to the web console as an SSE event.
@@ -48,6 +51,76 @@ func consoleFrame(id int, ev consoleLine) ([]byte, error) {
 		return nil, err
 	}
 	return []byte(fmt.Sprintf("id: %d\ndata: %s\n\n", id, data)), nil
+}
+
+const consolePollInterval = time.Second
+
+// pendingConsole is the log stream of a server that has no console yet. Its
+// first read waits until the server has one.
+type pendingConsole struct {
+	ctx      context.Context
+	interval time.Duration
+	open     func(context.Context) (io.ReadCloser, error)
+
+	mu     sync.Mutex
+	rc     io.ReadCloser
+	closed bool
+}
+
+func newPendingConsole(ctx context.Context, interval time.Duration, open func(context.Context) (io.ReadCloser, error)) *pendingConsole {
+	return &pendingConsole{ctx: ctx, interval: interval, open: open}
+}
+
+func (p *pendingConsole) Read(b []byte) (int, error) {
+	rc, err := p.attach()
+	if err != nil {
+		return 0, err
+	}
+	return rc.Read(b)
+}
+
+func (p *pendingConsole) attach() (io.ReadCloser, error) {
+	p.mu.Lock()
+	rc := p.rc
+	p.mu.Unlock()
+	if rc != nil {
+		return rc, nil
+	}
+	ticker := time.NewTicker(p.interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-p.ctx.Done():
+			return nil, p.ctx.Err()
+		case <-ticker.C:
+		}
+		rc, err := p.open(p.ctx)
+		if errors.Is(err, servers.ErrNotFound) {
+			return nil, err
+		}
+		// Anything else, including a runtime hiccup, is worth another try.
+		if err != nil {
+			continue
+		}
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.closed {
+			_ = rc.Close()
+			return nil, io.ErrClosedPipe
+		}
+		p.rc = rc
+		return rc, nil
+	}
+}
+
+func (p *pendingConsole) Close() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.closed = true
+	if p.rc == nil {
+		return nil
+	}
+	return p.rc.Close()
 }
 
 // streamConsole demultiplexes the Docker stdcopy stream into plain lines and

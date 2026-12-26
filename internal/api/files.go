@@ -4,11 +4,13 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"mime"
 	"net/http"
 	"path/filepath"
 	"strings"
 	"syscall"
 
+	"github.com/mcm-panel/mcm/internal/outbound"
 	"github.com/mcm-panel/mcm/internal/servers"
 	"github.com/mcm-panel/mcm/internal/storage"
 )
@@ -17,6 +19,15 @@ import (
 // is always treated as relative to the server's data directory.
 func normalizeRel(rel string) string {
 	return strings.TrimPrefix(rel, "/")
+}
+
+// attachment builds a Content-Disposition value, quoting or encoding the name
+// as needed.
+func attachment(filename string) string {
+	if value := mime.FormatMediaType("attachment", map[string]string{"filename": filename}); value != "" {
+		return value
+	}
+	return "attachment"
 }
 
 // handleListFiles lists a directory inside the server's data dir.
@@ -45,7 +56,7 @@ func (s *Server) handleDownloadFile(w http.ResponseWriter, r *http.Request) {
 		s.writeFileErr(w, r, err)
 		return
 	}
-	w.Header().Set("Content-Disposition", "attachment; filename=\""+filepath.Base(name)+"\"")
+	w.Header().Set("Content-Disposition", attachment(filepath.Base(name)))
 	http.ServeContent(w, r, name, info.ModTime(), handle)
 }
 
@@ -187,6 +198,10 @@ func (s *Server) handleDownloadFromURL(w http.ResponseWriter, r *http.Request) {
 	}
 	entry, err := s.servers.DownloadFromURL(r.PathValue("id"), in.URL, in.Dir, in.Name)
 	if err != nil {
+		if errors.Is(err, outbound.ErrBlockedAddress) {
+			writeError(w, http.StatusBadRequest, "blocked_address", outbound.ErrBlockedAddress.Error())
+			return
+		}
 		if errors.Is(err, servers.ErrDownloadFailed) {
 			writeError(w, http.StatusBadGateway, "download_failed",
 				"Couldn't download from that URL. Check the link and try again.")

@@ -106,4 +106,21 @@ describe('ConsoleViewer', () => {
     expect(allMatches[0].textContent).toContain('Warning: overloaded');
     expect(allMatches[1].textContent).toContain('Warning: overloaded');
   });
+
+  it('does not repeat the replayed log when the stream reopens on start', () => {
+    let receiveLine: ((line: ConsoleLine) => void) | undefined;
+    const openSpy = vi.spyOn(api, 'openConsoleStream').mockImplementation((_serverId, onLine) => {
+      receiveLine = onLine;
+      return vi.fn();
+    });
+
+    const { container, rerender } = render(<ConsoleViewer serverId="server-1" running={false} />);
+    act(() => receiveLine?.({ timestamp: '', message: 'Loading libraries' }));
+
+    rerender(<ConsoleViewer serverId="server-1" running />);
+    expect(openSpy).toHaveBeenCalledTimes(2);
+    act(() => receiveLine?.({ timestamp: '', message: 'Loading libraries' }));
+
+    expect(container.querySelectorAll('.whitespace-pre-wrap')).toHaveLength(1);
+  });
 });

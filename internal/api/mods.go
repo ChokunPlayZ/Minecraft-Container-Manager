@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/mcm-panel/mcm/internal/outbound"
 	"github.com/mcm-panel/mcm/internal/servers"
 )
 
@@ -214,7 +215,8 @@ func (s *Server) handleBatchUpdateMods(w http.ResponseWriter, r *http.Request) {
 
 // handleGetModVersions returns available releases/jars for a specific mod.
 func (s *Server) handleGetModVersions(w http.ResponseWriter, r *http.Request) {
-	jars, err := s.servers.GetModAvailableJars(r.Context(), r.PathValue("id"), r.PathValue("name"))
+	targetVersion := r.URL.Query().Get("target_version")
+	jars, err := s.servers.GetModAvailableJars(r.Context(), r.PathValue("id"), r.PathValue("name"), targetVersion)
 	if err != nil {
 		s.writeModErr(w, err)
 		return
@@ -231,6 +233,8 @@ func (s *Server) writeModErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, servers.ErrModChannel):
 		writeError(w, http.StatusConflict, "mod_channel_locked", "Choose a build in the installed channel or explicitly switch to a more stable channel.")
+	case errors.Is(err, outbound.ErrBlockedAddress):
+		writeError(w, http.StatusBadRequest, "blocked_address", outbound.ErrBlockedAddress.Error())
 	case errors.Is(err, servers.ErrDownloadFailed):
 		writeError(w, http.StatusBadGateway, "download_failed", "Failed to download mod from remote URL.")
 	case errors.Is(err, servers.ErrNotFound):
@@ -247,6 +251,10 @@ func (s *Server) writeModErr(w http.ResponseWriter, err error) {
 // handleSanitizeClientMods scans a server's mods directory and disables any client-only mods.
 func (s *Server) handleSanitizeClientMods(w http.ResponseWriter, r *http.Request) {
 	quarantined, err := s.servers.SanitizeClientMods(r.Context(), r.PathValue("id"))
+	if errors.Is(err, servers.ErrInvalidPath) {
+		writeError(w, http.StatusBadRequest, "invalid_path", "The mods folder is a link or isn't a regular folder.")
+		return
+	}
 	if err != nil {
 		s.writeServerErr(w, err)
 		return

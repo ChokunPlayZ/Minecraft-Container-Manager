@@ -1,9 +1,13 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../src/api/client';
 import type { Server, Mod, VersionUpdateReport } from '../src/api/types';
 import { VersionUpdateHelper } from '../src/components/version-update-helper';
+import { ModJarPickerDialog } from '../src/components/mod-jar-picker-dialog';
+import * as modrinth from '../src/api/modrinth';
+import { useState } from 'react';
+import { renderWithAdmin as render, renderWithUser } from '../src/test/auth';
 
 const mockServer: Server = {
   id: 'srv-1',
@@ -464,4 +468,129 @@ describe('VersionUpdateHelper', () => {
     expect(install).not.toHaveBeenCalled();expect(builds).not.toHaveBeenCalled();expect(screen.queryByText(/Server and mods successfully upgraded/i)).not.toBeInTheDocument();
   });
 
+
+  const upgradedMods: Mod[] = [
+    { ...mockMods[0], name: 'lithium-fabric-0.14.0', file: 'lithium-fabric-0.14.0.jar', sha1: 'new' },
+    mockMods[1],
+    mockMods[2],
+  ];
+  const upgradedReport = (current: string): VersionUpdateReport => {
+    const { 'lithium-fabric-0.12.0': lithium, ...rest } = mockReport.mods;
+    return {
+      ...mockReport,
+      current_version: current,
+      update_count: 0,
+      not_available_count: 0,
+      compatible_count: 3,
+      ready_to_update: true,
+      mods: { ...rest, 'lithium-fabric-0.14.0': { ...lithium, mod_name: 'lithium-fabric-0.14.0', mod_file: 'lithium-fabric-0.14.0.jar', status: 'already_compatible' } },
+    };
+  };
+
+  // Mirrors ModsPanel: the mod list changes only once the reload resolves.
+  let changeMods: (mods: Mod[]) => void = () => {};
+  function Harness({ server = mockServer }: { server?: Server }) {
+    const [mods, setMods] = useState(mockMods);
+    changeMods = setMods;
+    return <VersionUpdateHelper server={server} installedMods={mods} onRefreshInstalled={async () => { setMods(upgradedMods); return upgradedMods; }} />;
+  }
+
+  async function check() {
+    const scan = screen.getByRole('button', { name: /Check Compatibility Now/i });
+    await waitFor(() => expect(scan).toBeEnabled());
+    fireEvent.click(scan);
+    await screen.findByText('Lithium');
+  }
+
+  const applied = { updated: 1, failed: 0, target_version: '1.21.1', total: 1, items: [] };
+
+  it('keeps the refreshed report after a batch update until the mods change again', async () => {
+    vi.spyOn(api, 'subscribeTaskEvents').mockReturnValue(() => {});
+    vi.spyOn(api, 'applyVersionUpgradeMods').mockResolvedValue(applied);
+    render(<Harness />);
+    await check();
+    vi.mocked(api.checkVersionUpgradeCompatibility).mockResolvedValue(upgradedReport('1.20.1'));
+    fireEvent.click(screen.getByRole('button', { name: /Update All Compatible Mods/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /Update 1 Mods/i }));
+    expect(await screen.findByText(/100% \(3\/3 mods ready\)/i)).toBeInTheDocument();
+
+    act(() => changeMods([...upgradedMods, { name: 'new', file: 'new.jar', enabled: true }]));
+    expect(screen.getByText('Ready to check version compatibility?')).toBeInTheDocument();
+  });
+
+  it('keeps the report through a full upgrade, before and after the server record refreshes', async () => {
+    vi.mocked(api.checkVersionUpgradeCompatibility).mockResolvedValue({ ...mockReport, ready_to_update: true, not_available_count: 0 });
+    vi.mocked(api.jarVersions).mockResolvedValue([{ name: '1.22.0' }, { name: '1.21.1' }]);
+    vi.spyOn(api, 'createBackup').mockResolvedValue({} as never);
+    vi.spyOn(api, 'applyVersionUpgradeMods').mockResolvedValue(applied);
+    vi.spyOn(api, 'jarBuilds').mockResolvedValue([]);
+    vi.spyOn(api, 'installServer').mockResolvedValue({} as never);
+    const user = userEvent.setup();
+    const view = render(<Harness />);
+    // A target other than the newest release must survive the server refresh.
+    const selector = screen.getByRole('combobox', { name: 'Target Minecraft version' });
+    await waitFor(() => expect(selector).toHaveTextContent('MC 1.22.0'));
+    await user.click(selector);
+    await user.click(screen.getByRole('option', { name: 'MC 1.21.1' }));
+    await check();
+    vi.mocked(api.checkVersionUpgradeCompatibility).mockResolvedValue(upgradedReport('1.21.1'));
+    await user.click(screen.getByRole('button', { name: /Upgrade server & mods to MC/i }));
+    await user.click(await screen.findByRole('button', { name: /^Upgrade server & mods$/i }));
+    expect(await screen.findByText(/100% \(3\/3 mods ready\)/i)).toBeInTheDocument();
+
+    view.rerender(<Harness server={{ ...mockServer, version: '1.21.1' }} />);
+    await waitFor(() => expect(selector).toHaveTextContent('MC 1.21.1 (Current)'));
+    expect(screen.getByText(/100% \(3\/3 mods ready\)/i)).toBeInTheDocument();
+
+    view.rerender(<Harness server={{ ...mockServer, id: 'srv-2', version: '1.21.1' }} />);
+    expect(screen.queryByText(/mods ready\)/i)).not.toBeInTheDocument();
+  });
+
+  it('lists jars for the target version, including the catalog fallback', async () => {
+    const list = vi.spyOn(api, 'getModAvailableVersions').mockResolvedValue([]);
+    const catalog = vi.spyOn(modrinth, 'getProjectVersions').mockResolvedValue([]);
+    render(<VersionUpdateHelper server={mockServer} installedMods={mockMods} />);
+    await check();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Pick Jar...' })[0]);
+    const dialog = await screen.findByRole('dialog');
+    await waitFor(() => expect(catalog).toHaveBeenCalled());
+    expect(list).toHaveBeenCalledWith('srv-1', 'lithium-fabric-0.12.0', '1.21.1');
+    expect(catalog.mock.calls[0][1]).toMatchObject({ gameVersions: ['1.21.1'] });
+    expect(within(dialog).getByText(/Pick a jar build for Minecraft 1.21.1/)).toBeInTheDocument();
+  });
+
+  it('keeps the installed channel when the target list has no installed jar', async () => {
+    const jar = (version: string, current: boolean) => ({ version_id: version, version_number: version, version_name: version, filename: `mod-${version}.jar`, download_url: `https://example.test/${version}.jar`, release_type: 'beta', is_current: current });
+    vi.spyOn(api, 'getModAvailableVersions').mockImplementation(async (_id, _name, target) => [target ? jar('2.0', false) : jar('1.0', true)] as never);
+    render(<ModJarPickerDialog isOpen server={mockServer} mod={mockMods[0]} targetVersion="1.21.1" onClose={vi.fn()} onUpdated={vi.fn()} />);
+    expect(await screen.findByRole('button', { name: /Pick & Update/ })).toBeEnabled();
+  });
+
+  it.each([
+    [['mods.manage', 'servers.rebuild'], { all: false, jar: true, backup: false }],
+    [['backups.create', 'mods.manage'], { all: false, jar: false, backup: true }],
+    [['backups.create', 'servers.rebuild'], { all: false, jar: true, backup: true }],
+    [['backups.create', 'mods.manage', 'servers.rebuild'], { all: true, jar: true, backup: true }],
+  ])('enables upgrade actions according to %j', async (permissions, enabled) => {
+    vi.mocked(api.checkVersionUpgradeCompatibility).mockResolvedValue({ ...mockReport, ready_to_update: true, not_available_count: 0 });
+    renderWithUser(<VersionUpdateHelper server={mockServer} installedMods={mockMods} />, {
+      id: 'u', email: 'u@example.test', role: 'custom', all_servers: true, permissions: ['servers.view', 'mods.read', ...permissions],
+    });
+    await check();
+    const state = (name: RegExp) => !screen.getByRole('button', { name }).hasAttribute('disabled');
+    expect(state(/Upgrade server & mods to MC/)).toBe(enabled.all);
+    expect(state(/Upgrade Server Jar Only/)).toBe(enabled.jar);
+    expect(state(/Create Backup/)).toBe(enabled.backup);
+    expect(screen.queryAllByText(/is unavailable: you need permission/).length > 0).toBe(!enabled.all);
+  });
+
+  it('encodes catalog slugs in project links', async () => {
+    vi.mocked(api.checkVersionUpgradeCompatibility).mockResolvedValue({
+      ...mockReport,
+      mods: { x: { ...mockReport.mods['lithium-fabric-0.12.0'], project_slug: 'a/b?c' } },
+    });
+    render(<VersionUpdateHelper server={mockServer} installedMods={mockMods} />);
+    await check();
+    expect(screen.getByTitle('Open Modrinth project page')).toHaveAttribute('href', 'https://modrinth.com/mod/a%2Fb%3Fc');
+  });
 });

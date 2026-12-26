@@ -103,6 +103,9 @@ func New() *Manager {
 	m.configDir = filepath.Join(base, "mcm")
 	m.directory = filepath.Join(m.configDir, "panel-update")
 	switch {
+	case os.Getenv("MCM_PANEL_MODE") == "container":
+		// mcmctl runs this container and updates it from the host.
+		m.reason = "This panel runs in a container, so it cannot update itself. To update, run mcmctl update on the server."
 	case runtime.GOOS != "linux":
 		m.reason = "Web updates require a Linux installation managed by mcmctl. Rebuild and restart this deployment to update."
 	case !regularFile(m.helper) || !regularFile(filepath.Join(m.configDir, "install.conf")):

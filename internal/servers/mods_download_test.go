@@ -46,6 +46,7 @@ func TestDownloadModSuccess(t *testing.T) {
 	defer ts.Close()
 
 	s, serverID := newModTestStore(t, "fabric")
+	allowLoopbackDownloads(s)
 	ctx := context.Background()
 
 	mod, err := s.DownloadMod(ctx, serverID, "Fabric-API-0.119.4.jar", ts.URL+"/fabric-api.jar")
@@ -104,6 +105,7 @@ func TestDownloadModHTTPError(t *testing.T) {
 	defer ts.Close()
 
 	s, serverID := newModTestStore(t, "paper")
+	allowLoopbackDownloads(s)
 	ctx := context.Background()
 
 	_, err := s.DownloadMod(ctx, serverID, "Plugin.jar", ts.URL+"/404.jar")
@@ -122,6 +124,7 @@ func TestDeleteModAndDownloadNew(t *testing.T) {
 	defer ts.Close()
 
 	s, serverID := newModTestStore(t, "paper")
+	allowLoopbackDownloads(s)
 	ctx := context.Background()
 
 	// Seed old version
@@ -171,6 +174,7 @@ func TestDownloadAndListUniversalGravesWithManifest(t *testing.T) {
 	defer ts.Close()
 
 	s, serverID := newModTestStore(t, "fabric")
+	allowLoopbackDownloads(s)
 	ctx := context.Background()
 
 	mod, err := s.DownloadMod(ctx, serverID, "graves-3.12.0+26.2.jar", ts.URL+"/graves.jar", ModDownloadMeta{

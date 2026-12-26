@@ -2,10 +2,82 @@
 
 ## Install on Linux
 
+On a new or existing Linux machine with systemd, run:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ChokunPlayZ/Minecraft-Container-Manager/main/install.sh | bash
+```
+
+The [README](../README.md#install-manage-and-update-linux) shows each step and lists
+the options. The installer asks whether to use Podman or Docker, and whether the
+panel runs directly on the machine or in a container. It then changes the following,
+after listing it and asking:
+
+| Change | Why |
+| --- | --- |
+| Packages from your distribution | Git, curl, `flock`, and the engine you choose. Podman also needs `newuidmap`, and gets `passt` and `slirp4netns` where available. Only missing ones are installed. |
+| Account `mcm`, when run as root | The panel never runs as root. Choose an existing account with `--user`. With `sudo`, your own account is used. |
+| Ranges in `/etc/subuid` and `/etc/subgid` | Podman only. Rootless containers need them. Existing ranges are kept. |
+| Docker service, and the account in the `docker` group | Docker only, when the account cannot use it yet. The group gives control of the whole machine. The account's background services restart once to pick it up; on a desktop, restart the computer when asked. |
+| Lingering for the account | Starts the panel at boot and keeps it running after logout. |
+| Source in `~/.local/share/mcm-source` | `mcmctl update` pulls and builds it. |
+| `/usr/local/bin/mcmctl` | Runs `~/.local/bin/mcmctl` as the account that owns MCM. |
+| Firewall rules, if you agree | TCP only. Open UDP ports yourself for Bedrock or voice chat. |
+
+Podman must be 4.3 or later, as in Debian 12, Ubuntu 24.04, or newer. On older
+releases, choose Docker. Some distributions, such as RHEL and its relatives, do not
+package Docker; [install it](https://docs.docker.com/engine/install/) first there.
+
+Log out and back in before using `docker` or `mcmctl update` yourself after the
+installer has given your account access to Docker.
+
+If a step fails, the installer shows its output. Fix the problem and run the same
+command again; it continues with what is already in place. Running it later
+updates MCM and keeps the saved settings.
+
+### Real player IP addresses
+
+Quick setup asks whether to show real player IPs on Podman 4.4 or later with `passt`.
+Yes sets `MCM_PODMAN_PASTA=true`, which takes servers off the shared network that
+Velocity and BungeeCord use. Unattended and full-wizard installs leave it off. See
+[player IP addresses](../README.md#player-ip-addresses-on-rootless-podman) to change it.
+
+### Panel in a container
+
+By default the panel runs directly on the host. Pass `--panel container` to
+`install.sh` or `mcmctl install`, or change step 1 of `mcmctl config`, to run it in a
+container named `mcm-panel`. `--panel host` changes it back.
+
+The same `mcm.service` manages both, so every `mcmctl` command works the same way.
+In container mode the service runs the installed `~/.local/bin/mcm` on a small Alpine
+image, as your user and on the host network. Only the data, database, backup, and
+certificate paths from the settings and the engine's API socket are mounted, at the
+same locations as on the host. Settings therefore stay valid in both modes.
+
+- Update with `mcmctl update`; the web page cannot update a containerized panel.
+- Read logs with `mcmctl logs`. `podman logs` and `docker logs` show nothing.
+- Use `mcmctl stop` instead of stopping the container; the service restarts a panel
+  that exits with an error.
+- After mounting a disk at the backup path, restart the panel to make it visible.
+- Paths containing a colon, rootless Docker, and Docker Desktop are not supported.
+- The panel controls the container engine, so this is not a security boundary.
+
+This is separate from the [Compose setup](../README.md#alternative-docker-compose),
+which has its own settings and is not managed by `mcmctl`.
+
+## Install from a checkout
+
 Run as your normal user on a Linux host with systemd, Bash, Git, curl, and
 `flock` (from `util-linux`). Install either Podman or Docker. The selected
 engine builds the complete app, including the web interface, so you do not
 need Go, Node.js, pnpm, or a Compose provider on the host.
+
+```sh
+# Debian and Ubuntu
+sudo apt install -y podman uidmap passt slirp4netns dbus-user-session git curl util-linux
+# Fedora
+sudo dnf install -y podman passt git curl util-linux
+```
 
 Podman runs rootless. The user needs subordinate UID/GID ranges and a usable
 container engine. Distribution packages normally configure these for regular
@@ -18,9 +90,12 @@ cd Minecraft-Container-Manager
 ./mcmctl install
 ```
 
+Add `--quick` to answer only the essentials: container engine, where the panel runs,
+panel port, data folder, and real player IPs. Answer `more` at its summary to open the full wizard.
+
 The terminal installer guides you through seven steps:
 
-1. Choose Podman or Docker and its API endpoint.
+1. Choose Podman or Docker, its API endpoint, and where the panel runs.
 2. Select the server data directory, optional separate database, and backup media.
 3. Set the panel address, Minecraft port range, timezone, and passkey browser settings.
 4. Choose automatic self-signed HTTPS, your own certificate/key, an HTTPS reverse proxy, or local HTTP.
@@ -32,8 +107,10 @@ Press Enter to keep the displayed value, use `-` to clear an optional value,
 or type `:cancel` at any prompt to cancel. Ctrl+C or input ending before saving
 also discards the draft. Invalid answers prompt again. Secrets are hidden
 during terminal input and in the review. Existing settings, comments, custom
-entries, and the session secret are preserved unless edited. A guided reinstall
-keeps the saved configuration and running panel intact if the build fails.
+entries, and the session secret are preserved unless edited. A reinstall, guided
+or unattended, saves changed settings only after the build and panel backup
+succeed. An earlier failure leaves the saved configuration untouched and a
+running panel running.
 Changing a storage path does not move files; select existing paths to retain data.
 
 Flags provide prompt defaults. For Docker, use
@@ -46,8 +123,12 @@ For scripts, choose `--non-interactive` to skip prompts:
 
 Without a terminal, installation uses existing settings, flags, and defaults
 automatically. `--interactive` forces guided prompts, including for piped input.
-Do not run the installer with `sudo`. Host dependencies must be installed first;
-the wizard does not install system packages or change your firewall.
+Do not run `mcmctl install` with `sudo`. It does not install system packages or change
+your firewall; `install.sh` does both.
+
+If `~/.local/bin` is not on your `PATH`, the installer adds it to your shell's startup
+file (`~/.bashrc` and your Bash login file, `~/.zshrc`, or a fish `conf.d` file).
+Open a new terminal to pick it up.
 
 Installation builds the app before replacing the running binary, enables
 Podman's user socket when selected, creates a persistent random session secret,
@@ -128,9 +209,8 @@ running, or `./mcmctl enable` to turn it back on. Use `stop` to stop it now.
 
 ## Manage the panel
 
-The commands work through `./mcmctl` in the checkout and through the installed
-`~/.local/bin/mcmctl` from any directory. If `~/.local/bin` is on your shell's
-`PATH`, the installed command is simply `mcmctl`.
+Use `mcmctl` from any directory, or `./mcmctl` in the checkout. After an installation
+as root, run `mcmctl` as root or with `sudo`; it switches to the `mcm` account.
 
 ```sh
 ./mcmctl status
@@ -190,6 +270,7 @@ MCM_ADDR=:8080
 MCM_PORT_RANGE=25565-25665
 MCM_CONTAINER_RUNTIME=podman
 MCM_CONTAINER_HOST=unix:///run/user/1000/podman/podman.sock
+MCM_PANEL_MODE=host
 MCM_DATA_DIR=/home/chokun/.local/share/mcm
 MCM_DB_PATH=
 MCM_DATA_DIR_HOST=
@@ -255,7 +336,7 @@ add host mount dependencies as appropriate so a missing mount does not send
 backups to the filesystem underneath the mount point. A storage error fails
 the backup; writes never retry in the original backup directory.
 
-For a containerized panel, use the
+For a panel run with Compose, use the
 [Compose backup-media override](../README.md#separate-backup-media).
 
 ## Update
@@ -367,6 +448,8 @@ Keep copies of important backups on another machine.
 
 This stops and disables the panel service and removes its unit and installed
 commands. It retains settings, backups, server files, and Minecraft containers.
+If the one-command installer was used, also remove its system-wide command with
+`sudo rm /usr/local/bin/mcmctl`. The source, packages, and account are kept.
 Stop Minecraft servers first if you also want them offline. Podman/Docker and
 their other workloads are left in place. Reinstall using the same data path
 to resume management.
@@ -394,6 +477,9 @@ journalctl --user -u mcm.service -n 50 --no-pager
 | `unable to parse docker host` followed by `/run/user/.../podman.sock` | The endpoint is a bare path. Current builds accept it; with an older binary, set `MCM_CONTAINER_HOST=unix:///run/user/1000/podman/podman.sock` in `~/.config/mcm/mcm.env`, using your actual UID, then restart the service. |
 | `There is no tracking information for the current branch` on update | Current builds fall back to the same branch on `origin`. For older versions, check `SOURCE_DIR` in `~/.config/mcm/install.conf`, then run `git -C /that/source/path branch --set-upstream-to=origin/main main`. Configuring another checkout does not fix the recorded one. |
 | Update prints an unexpected nested source path or says `origin` is not a repository while a manual pull works | Run `./mcmctl update` using the script in the checkout you successfully pulled; current versions use and remember that checkout. For older versions, correct `SOURCE_DIR` in `~/.config/mcm/install.conf` to that checkout's absolute path before updating. |
+| `mcmctl: command not found` | Open a new terminal, or run `~/.local/bin/mcmctl`. Running `install` again repairs the `PATH` entry. |
+| `Failed to connect to bus` or `XDG_RUNTIME_DIR` errors | The account has no user session. Run `sudo loginctl enable-linger NAME`, then retry. |
+| `Unit mcm.service not loaded` while installing | An older installer stopped on new machines. Run the one-command installer again. |
 | Build failed | Resolve the reported image-download or build error and retry; an update has not stopped the installed version yet. |
 | Update refused because of local changes | Commit/stash them, or intentionally use `update --local`. |
 | Panel cannot become ready | Check the printed journal, configured port, data permissions, container API, and runtime image. Default HTTPS probes trust `MCM_DATA_DIR/tls/cert.pem`. Supplied certificates must be trusted by the host and valid for the configured listen host. |
@@ -412,6 +498,6 @@ systemctl --user restart mcm.service
 This preserves the original unit as `mcm.service.bak`. `ExecStart` keeps its
 command-line quoting; the two whole-path directives use unquoted values.
 
-For macOS or a containerized panel, use the alternative
+For macOS, or to manage the panel with Compose, use the alternative
 [Compose setup](../README.md#alternative-docker-compose). The Linux service
 manager deliberately requires Linux with systemd.

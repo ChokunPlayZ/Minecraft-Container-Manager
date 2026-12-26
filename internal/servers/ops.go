@@ -138,7 +138,12 @@ func (s *Store) AddOP(ctx context.Context, id, name string, level int) ([]OP, er
 
 // RemoveOP removes a player from the operator list by name, persisting the
 // change and, when the server is running, revoking the role live via RCON.
+// Any stored name can be removed, but only a valid one is sent to the server.
 func (s *Store) RemoveOP(ctx context.Context, id, name string) error {
+	unlock := s.lockWorld(id, false)
+	defer unlock()
+	s.fileEditMu.Lock()
+	defer s.fileEditMu.Unlock()
 	srv, err := s.Get(ctx, id)
 	if err != nil {
 		return err
@@ -156,7 +161,7 @@ func (s *Store) RemoveOP(ctx context.Context, id, name string) error {
 	if err := s.writeOps(id, kept); err != nil {
 		return err
 	}
-	if srv.State == StateRunning {
+	if srv.State == StateRunning && playerNamePattern.MatchString(name) {
 		if client, cerr := s.rconDial(ctx, id); cerr == nil && client != nil {
 			defer client.Close()
 			_, _ = client.Command("deop " + name)

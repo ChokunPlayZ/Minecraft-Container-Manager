@@ -39,14 +39,15 @@ func NewScheduler(store *Store, execute Execute, logger *log.Logger) *Scheduler 
 
 func (s *Scheduler) Start() {
 	ctx, cancel := context.WithCancel(context.Background())
+	// Finish before RunNow is accepted, or a new manual run would look interrupted.
+	if _, err := s.store.db.ExecContext(ctx, `UPDATE scheduled_tasks SET last_status='failed', last_error='Interrupted when the panel stopped.' WHERE last_status='running'`); err != nil {
+		s.logger.Printf("task scheduler: recover interrupted tasks: %v", err)
+	}
 	s.mu.Lock()
 	s.ctx, s.cancel, s.done, s.stopped = ctx, cancel, make(chan struct{}), false
 	s.mu.Unlock()
 	go func() {
 		defer close(s.done)
-		if _, err := s.store.db.ExecContext(ctx, `UPDATE scheduled_tasks SET last_status='failed', last_error='Interrupted when the panel stopped.' WHERE last_status='running'`); err != nil {
-			s.logger.Printf("task scheduler: recover interrupted tasks: %v", err)
-		}
 		// Do not replay missed restarts or commands after panel downtime.
 		s.tick(ctx, time.Now(), true)
 		ticker := time.NewTicker(5 * time.Second)

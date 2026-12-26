@@ -72,7 +72,11 @@ func (s *Server) handleOnboarding(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal", "could not create user")
 		return
 	}
-	s.issueSession(w, r, user.ID)
+	if err := s.issueSession(w, r, user.ID); err != nil {
+		// The account is committed, so a retry of onboarding would be refused.
+		s.writeSessionError(w, r, err, "account created, but could not start a session; sign in to continue")
+		return
+	}
 	writeJSON(w, http.StatusCreated, user)
 }
 
@@ -134,7 +138,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	s.loginLimit.record(ipKey, false, now)
 	s.loginLimit.record(accountKey, false, now)
-	s.issueSession(w, r, user.ID)
+	if err := s.issueSession(w, r, user.ID); err != nil {
+		s.writeSessionError(w, r, err, "could not start a session")
+		return
+	}
 	writeJSON(w, http.StatusOK, user)
 }
 
@@ -157,10 +164,12 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, user)
 }
 
-func (s *Server) issueSession(w http.ResponseWriter, r *http.Request, userID string) {
+// issueSession stores a new session and sets its cookies. On error nothing has
+// been written to w.
+func (s *Server) issueSession(w http.ResponseWriter, r *http.Request, userID string) error {
 	token, err := s.sessions.Create(r.Context(), userID)
 	if err != nil {
-		return
+		return err
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     auth.CookieName,
@@ -171,6 +180,8 @@ func (s *Server) issueSession(w http.ResponseWriter, r *http.Request, userID str
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   int(auth.SessionLifetime / time.Second),
 	})
+	// A missing CSRF cookie does not fail the sign-in: the session is already
+	// valid, and the client fetches a token from /api/auth/csrf when it has none.
 	if csrf, err := generateCSRFToken(); err == nil {
 		http.SetCookie(w, &http.Cookie{
 			Name:     CSRFCookieName,
@@ -180,6 +191,14 @@ func (s *Server) issueSession(w http.ResponseWriter, r *http.Request, userID str
 			SameSite: http.SameSiteLaxMode,
 		})
 	}
+	return nil
+}
+
+func (s *Server) writeSessionError(w http.ResponseWriter, r *http.Request, err error, detail string) {
+	if s.logger != nil {
+		s.logger.Printf("create session failed path=%s err=%v", r.URL.Path, err)
+	}
+	writeError(w, http.StatusInternalServerError, "internal", detail)
 }
 
 func (s *Server) secureCookies() bool {

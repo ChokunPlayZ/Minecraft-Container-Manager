@@ -22,7 +22,6 @@ import {
   getSpigetIconUrl,
   getSpigetSafeFilename,
   getSpigetVersions,
-  isSpigetResourceInstalled,
   searchSpiget,
   SPIGET_SORT_OPTIONS,
 } from '../api/spiget';
@@ -39,6 +38,7 @@ import { Input } from './ui/input';
 import { ModUpdateDialog } from './mod-update-dialog';
 import { PluginCard, PluginEmptyState, PluginGridSkeleton } from './plugin-card';
 import { useModal } from './ui/modal';
+import { useInstalledMods } from '../lib/use-installed-mods';
 
 interface SpigetBrowserProps {
   server: Server;
@@ -48,6 +48,8 @@ interface SpigetBrowserProps {
   onModInstalled: (mod: Mod) => void;
   onModDeleted?: (modName: string) => void;
 }
+
+const PAGE_SIZE = 20;
 
 function buildChannel(ver: SpigetVersion) {
   return spigetChannel(ver.name);
@@ -61,23 +63,23 @@ function installedChannel(mod: Mod | undefined, versions: SpigetVersion[]): stri
 
 export function SpigetBrowser({
   server,
-  installedMods,
+  installedMods: reportedMods,
   updates,
   onOpenPicker,
   onModInstalled,
   onModDeleted,
 }: SpigetBrowserProps) {
+  const { installedMods, recordInstalled, forgetInstalled } = useInstalledMods(reportedMods);
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<'-downloads' | '-rating' | '-releaseDate' | '-updateDate'>('-downloads');
 
   const [results, setResults] = useState<SpigetResource[]>([]);
-  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [installingId, setInstallingId] = useState<number | null>(null);
-  const [installedIds, setInstalledIds] = useState<Set<number>>(new Set());
   const [notification, setNotification] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
   // Version picker dialog
@@ -89,6 +91,8 @@ export function SpigetBrowser({
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const searchTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // A ref keeps performSearch stable, so paging does not restart the debounced search.
+  const pageRef = useRef(1);
 
   const performSearch = useCallback(
     async (resetPage = true) => {
@@ -98,11 +102,12 @@ export function SpigetBrowser({
       const controller = new AbortController();
       abortControllerRef.current = controller;
 
-      const targetPage = resetPage ? 1 : page + 1;
+      const targetPage = resetPage ? 1 : pageRef.current + 1;
       if (resetPage) {
         setLoading(true);
+        setLoadingMore(false);
         setError(null);
-        setPage(1);
+        pageRef.current = 1;
       } else {
         setLoadingMore(true);
       }
@@ -112,28 +117,28 @@ export function SpigetBrowser({
           {
             query,
             sort,
-            limit: 20,
+            limit: PAGE_SIZE,
             page: targetPage,
           },
           controller.signal,
         );
 
-        if (resetPage) {
-          setResults(data);
-          setPage(1);
-        } else {
-          setResults((prev) => [...prev, ...data]);
-          setPage(targetPage);
-        }
+        if (controller.signal.aborted) return;
+        setResults((prev) => (resetPage ? data : [...prev, ...data]));
+        pageRef.current = targetPage;
+        setHasMore(data.length === PAGE_SIZE);
       } catch (err: unknown) {
-        if (err instanceof Error && err.name === 'AbortError') return;
+        if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) return;
         setError(err instanceof Error ? err.message : 'Failed to search SpigotMC resources');
       } finally {
-        setLoading(false);
-        setLoadingMore(false);
+        // A newer search owns the loading state once it has replaced this one.
+        if (abortControllerRef.current === controller) {
+          setLoading(false);
+          setLoadingMore(false);
+        }
       }
     },
-    [query, sort, page],
+    [query, sort],
   );
 
   useEffect(() => {
@@ -249,13 +254,15 @@ export function SpigetBrowser({
         provider: 'spiget',
           ...build,
       });
+      recordInstalled(mod, {
+        provider: 'spiget',
+        projectId: resourceId !== undefined ? String(resourceId) : undefined,
+        projectSlug: title,
+      });
       onModInstalled(mod);
       if (deleteOldMod && deleteOldMod.file !== mod.file) {
+        forgetInstalled(deleteOldMod.file);
         onModDeleted?.(deleteOldMod.name);
-      }
-
-      if (resourceId !== undefined) {
-        setInstalledIds((prev) => new Set([...prev, resourceId]));
       }
 
       setNotification({
@@ -288,14 +295,8 @@ export function SpigetBrowser({
 
     try {
       await api.deleteMod(server.id, mod.name);
+      forgetInstalled(mod.file);
       onModDeleted?.(mod.name);
-      if (selectedResource) {
-        setInstalledIds((prev) => {
-          const next = new Set(prev);
-          next.delete(selectedResource.id);
-          return next;
-        });
-      }
       setNotification({
         type: 'success',
         text: `Deleted ${mod.file} from server`,
@@ -341,13 +342,6 @@ export function SpigetBrowser({
     } catch (err: unknown) {
       setNotification({ type: 'error', text: err instanceof Error ? err.message : 'Download failed' });
     }
-  }
-
-  function checkInstalled(resource: SpigetResource): boolean {
-    if (installedIds.has(resource.id)) {
-      return true;
-    }
-    return isSpigetResourceInstalled(resource, installedMods);
   }
 
   return (
@@ -502,7 +496,7 @@ export function SpigetBrowser({
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {results.map((res) => {
             const installedMod = findInstalledSpigetResource(res, installedMods);
-            const isInstalled = Boolean(installedMod) || checkInstalled(res);
+            const isInstalled = Boolean(installedMod);
             const isInstalling = installingId === res.id;
             const iconUrl = getSpigetIconUrl(res);
             const updateInfo = installedMod ? updates?.[installedMod.name] : undefined;
@@ -564,7 +558,7 @@ export function SpigetBrowser({
       )}
 
       {/* Load More Button */}
-      {results.length > 0 && !loading && (
+      {results.length > 0 && hasMore && !loading && (
         <div className="py-4 text-center">
           <Button
             variant="outline"

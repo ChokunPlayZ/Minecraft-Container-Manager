@@ -1,8 +1,9 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../src/api/client';
 import type { Server } from '../src/api/types';
+import { renderWithAdmin } from '../src/test/auth';
 import { PropertiesEditor } from '../src/components/properties-editor';
 
 const mockServer: Server = {
@@ -42,7 +43,7 @@ describe('PropertiesEditor', () => {
       content: sampleContent,
     });
 
-    render(<PropertiesEditor server={mockServer} />);
+    renderWithAdmin(<PropertiesEditor server={mockServer} />);
 
     // Wait for properties to load
     await waitFor(() => {
@@ -69,7 +70,7 @@ describe('PropertiesEditor', () => {
       content: sampleContent,
     });
 
-    render(<PropertiesEditor server={mockServer} />);
+    renderWithAdmin(<PropertiesEditor server={mockServer} />);
 
     await waitFor(() => {
       expect(screen.getByText('Server Properties')).toBeInTheDocument();
@@ -102,7 +103,7 @@ describe('PropertiesEditor', () => {
       content,
     }));
 
-    render(<PropertiesEditor server={mockServer} />);
+    renderWithAdmin(<PropertiesEditor server={mockServer} />);
 
     await waitFor(() => {
       expect(screen.getByText('Server Properties')).toBeInTheDocument();
@@ -131,7 +132,7 @@ describe('PropertiesEditor', () => {
       content: sampleContent,
     });
 
-    render(<PropertiesEditor server={mockServer} />);
+    renderWithAdmin(<PropertiesEditor server={mockServer} />);
 
     await waitFor(() => {
       expect(screen.getByText('Server Properties')).toBeInTheDocument();
@@ -183,14 +184,14 @@ player-info-forwarding-mode = "modern"
       content: '',
     });
 
-    render(<PropertiesEditor server={velocityServer} />);
+    renderWithAdmin(<PropertiesEditor server={velocityServer} />);
 
     await waitFor(() => {
       expect(screen.getByText(/Proxy Configuration \(velocity\.toml\)/i)).toBeInTheDocument();
     });
 
     // Open add backend server form
-    const addBtn = screen.getByRole('button', { name: /Add Backend Server/i });
+    const addBtn = await screen.findByRole('button', { name: /Add Backend Server/i });
     await user.click(addBtn);
 
     // Check quick pick dropdown exists

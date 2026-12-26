@@ -785,7 +785,7 @@ describe('ModrinthBrowser component', () => {
 
     // Success notification
     await waitFor(() => {
-      expect(screen.getByText(/Successfully installed Iris Shaders and 1 dependencies/)).toBeInTheDocument();
+      expect(screen.getByText(/Installed Iris Shaders and 1 dependency/)).toBeInTheDocument();
     });
   });
 });

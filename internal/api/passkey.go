@@ -48,10 +48,13 @@ func (s *Server) handlePasskeyRegisterBegin(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusInternalServerError, "internal", "could not load user")
 		return
 	}
+	// Sign-in is usernameless, so the credential must be discoverable. The
+	// option replaces the whole selection, so both requirements go in one value.
 	opts := []webauthn.RegistrationOption{
-		webauthn.WithResidentKeyRequirement(protocol.ResidentKeyRequirementRequired),
 		webauthn.WithAuthenticatorSelection(protocol.AuthenticatorSelection{
-			UserVerification: protocol.VerificationRequired,
+			ResidentKey:        protocol.ResidentKeyRequirementRequired,
+			RequireResidentKey: protocol.ResidentKeyRequired(),
+			UserVerification:   protocol.VerificationRequired,
 		}),
 	}
 	if creds := wu.WebAuthnCredentials(); len(creds) > 0 {
@@ -120,7 +123,9 @@ func (s *Server) handlePasskeyRegisterFinish(w http.ResponseWriter, r *http.Requ
 
 // handlePasskeyLoginBegin starts a discoverable (usernameless) passkey login.
 func (s *Server) handlePasskeyLoginBegin(w http.ResponseWriter, r *http.Request) {
-	assertion, session, err := s.webAuthn.BeginDiscoverableMediatedLogin(protocol.MediationConditional)
+	// A passkey replaces both the password and the TOTP code, so the
+	// authenticator must verify the user, not just detect their presence.
+	assertion, session, err := s.webAuthn.BeginDiscoverableLogin(webauthn.WithUserVerification(protocol.VerificationRequired))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "could not begin login")
 		return
@@ -172,7 +177,10 @@ func (s *Server) handlePasskeyLoginFinish(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusUnauthorized, "unauthorized", "account is unavailable")
 		return
 	}
-	s.issueSession(w, r, wu.UserID())
+	if err := s.issueSession(w, r, wu.UserID()); err != nil {
+		s.writeSessionError(w, r, err, "could not start a session")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -201,7 +209,7 @@ func (s *Server) discoverableUserHandler(rawID, userHandle []byte) (webauthn.Use
 // handlePasskeyList returns a user's passkeys.
 func (s *Server) handlePasskeyList(w http.ResponseWriter, r *http.Request) {
 	userID := s.currentUserID(r)
-	creds, err := s.passkeys.ListByUser(r.Context(), userID)
+	passkeys, err := s.passkeys.ListNamedByUser(r.Context(), userID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "could not list passkeys")
 		return
@@ -210,9 +218,9 @@ func (s *Server) handlePasskeyList(w http.ResponseWriter, r *http.Request) {
 		ID   string `json:"id"`
 		Name string `json:"name"`
 	}
-	out := make([]passkeyMeta, 0, len(creds))
-	for _, c := range creds {
-		out = append(out, passkeyMeta{ID: auth.CredentialIDString(c.ID), Name: "passkey"})
+	out := make([]passkeyMeta, 0, len(passkeys))
+	for _, p := range passkeys {
+		out = append(out, passkeyMeta{ID: auth.CredentialIDString(p.Credential.ID), Name: p.Name})
 	}
 	writeJSON(w, http.StatusOK, out)
 }

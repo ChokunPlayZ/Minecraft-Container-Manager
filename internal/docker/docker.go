@@ -342,6 +342,19 @@ func (m *Manager) imageReference(name string) string {
 	return name
 }
 
+// imageFilter returns the name to look an image up by. Docker lists Docker Hub
+// images under their short names, so docker.io/library/alpine matches nothing.
+func (m *Manager) imageFilter(name string) string {
+	if m.runtime == "podman" {
+		return name
+	}
+	ref, err := reference.ParseNormalizedNamed(name)
+	if err != nil {
+		return name
+	}
+	return reference.FamiliarString(ref)
+}
+
 // Ping verifies the Docker daemon is reachable and responds. It is used by the
 // readiness probe.
 func (m *Manager) Ping(ctx context.Context) error {
@@ -376,7 +389,7 @@ func (m *Manager) RuntimeStatus(ctx context.Context) RuntimeStatus {
 	st.Reachable = true
 
 	f := filters.NewArgs()
-	f.Add("reference", m.image)
+	f.Add("reference", m.imageFilter(m.image))
 	imgs, err := m.client.ImageList(ctx, image.ListOptions{Filters: f})
 	if err != nil {
 		st.Error = fmt.Sprintf("list images: %v", err)
@@ -665,7 +678,7 @@ func (m *Manager) EnsureNamedImage(ctx context.Context, imageName string) error 
 // namedImagePresent reports whether the specified image is available locally.
 func (m *Manager) namedImagePresent(ctx context.Context, imageName string) (bool, error) {
 	f := filters.NewArgs()
-	f.Add("reference", imageName)
+	f.Add("reference", m.imageFilter(imageName))
 	imgs, err := m.client.ImageList(ctx, image.ListOptions{Filters: f})
 	if err != nil {
 		return false, fmt.Errorf("list images: %w", err)

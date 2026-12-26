@@ -31,6 +31,30 @@ function portKey(port: number, protocol: string | undefined): string {
   return `${port}/${protocol === 'udp' ? 'udp' : 'tcp'}`;
 }
 
+// The server values that the form edits.
+function formValues(server: Server) {
+  return {
+    name: server.name,
+    ramMb: server.ram_mb,
+    hostPort: server.host_port,
+    javaVersion: server.java_version ?? 21,
+    cpuLimit: server.cpu_limit ?? 0,
+    memoryLimitMb: server.memory_limit_mb ?? 0,
+    extraPorts: server.extra_ports ?? [],
+  };
+}
+type FormValues = ReturnType<typeof formValues>;
+
+// Takes the next value of every field the user has not changed since base.
+function mergeValues(form: FormValues, base: FormValues, next: FormValues): FormValues {
+  const merged = { ...form };
+  const take = <K extends keyof FormValues>(key: K) => {
+    if (JSON.stringify(form[key]) === JSON.stringify(base[key])) merged[key] = next[key];
+  };
+  (Object.keys(merged) as (keyof FormValues)[]).forEach(take);
+  return merged;
+}
+
 export function ServerSettings({
   server,
   onSaved,
@@ -43,10 +67,14 @@ export function ServerSettings({
   onDnsChanged?: (joinAddress: string) => void;
 }) {
   const can = usePermissions();
-  const [name, setName] = useState(server.name);
-  const [ramMb, setRamMb] = useState(server.ram_mb);
-  const [hostPort, setHostPort] = useState(server.host_port);
-  const [javaVersion, setJavaVersion] = useState(server.java_version ?? 21);
+  const incoming = formValues(server);
+  const [base, setBase] = useState(incoming);
+  const [form, setForm] = useState(incoming);
+  const { name, ramMb, hostPort, javaVersion, cpuLimit, memoryLimitMb, extraPorts } = form;
+  const setField = <K extends keyof FormValues>(key: K, value: FormValues[K]) =>
+    setForm((current) => ({ ...current, [key]: value }));
+  const setExtraPorts = (update: (ports: ExtraPort[]) => ExtraPort[]) =>
+    setForm((current) => ({ ...current, extraPorts: update(current.extraPorts) }));
   const [javaReleases, setJavaReleases] = useState<JavaRelease[]>([
     { version: 25, is_lts: true, name: 'Java 25 (LTS)' },
     { version: 24, is_lts: false, name: 'Java 24' },
@@ -55,13 +83,22 @@ export function ServerSettings({
     { version: 11, is_lts: true, name: 'Java 11 (LTS)' },
     { version: 8, is_lts: true, name: 'Java 8 (LTS)' },
   ]);
-  const [cpuLimit, setCpuLimit] = useState(server.cpu_limit ?? 0);
-  const [memoryLimitMb, setMemoryLimitMb] = useState(server.memory_limit_mb ?? 0);
-  const [extraPorts, setExtraPorts] = useState<ExtraPort[]>(server.extra_ports ?? []);
   const [tab, setTab] = useState<SettingsTab>('general');
   const [error, setError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [neededRebuild, setNeededRebuild] = useState(server.needs_rebuild);
+
+  // Follow changes made outside this form, keeping what the user has not saved.
+  if (JSON.stringify(incoming) !== JSON.stringify(base)) {
+    setBase(incoming);
+    setForm(mergeValues(form, base, incoming));
+  }
+  if (server.needs_rebuild !== neededRebuild) {
+    setNeededRebuild(server.needs_rebuild);
+    // The rebuild makes a "rebuild required" notice out of date.
+    if (!server.needs_rebuild) setSavedNotice(null);
+  }
 
   // Keyed by portKey(): TCP and UDP are separate host port spaces.
   const [usedPortDetails, setUsedPortDetails] = useState<
@@ -192,6 +229,7 @@ export function ServerSettings({
     setBusy(true);
     setError(null);
     setSavedNotice(null);
+    const submitted = form;
     try {
       const updated = await api.updateServer(server.id, {
         name: name.trim(),
@@ -207,6 +245,8 @@ export function ServerSettings({
       } else {
         setSavedNotice('Settings saved successfully.');
       }
+      // Show what was stored (such as a trimmed name), except in fields edited since.
+      setForm((current) => mergeValues(current, submitted, formValues(updated)));
       onSaved(updated);
     } catch (err) {
       setError(err instanceof ApiError ? err.detail : 'Failed to save settings');
@@ -308,7 +348,7 @@ export function ServerSettings({
             <div className="space-y-4">
               <div className="space-y-1.5">
                 <Label htmlFor="edit-name">Name</Label>
-                <Input id="edit-name" required value={name} onChange={(e) => setName(e.target.value)} />
+                <Input id="edit-name" required value={name} onChange={(e) => setField('name', e.target.value)} />
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="edit-ram">RAM (MB)</Label>
@@ -318,7 +358,7 @@ export function ServerSettings({
                   min={512}
                   step={256}
                   value={ramMb}
-                  onChange={(e) => setRamMb(Number(e.target.value))}
+                  onChange={(e) => setField('ramMb', Number(e.target.value))}
                 />
                 <p className="text-xs text-muted-foreground">
                   Changes take effect after rebuilding the container.
@@ -329,7 +369,7 @@ export function ServerSettings({
                 <Select
                   id="edit-java"
                   value={String(javaVersion)}
-                  onValueChange={(selectedValue) => setJavaVersion(parseInt(selectedValue, 10))}
+                  onValueChange={(selectedValue) => setField('javaVersion', parseInt(selectedValue, 10))}
                 >
                   {javaReleases.map((jr) => (
                     <option key={jr.version} value={jr.version}>
@@ -348,7 +388,7 @@ export function ServerSettings({
                     <input
                       type="checkbox"
                       checked={hostPort === 0}
-                      onChange={(e) => setHostPort(e.target.checked ? 0 : 25565)}
+                      onChange={(e) => setField('hostPort', e.target.checked ? 0 : 25565)}
                       className="rounded border-border text-primary focus:ring-primary h-3.5 w-3.5"
                     />
                     <span>Behind Proxy (Port 0)</span>
@@ -366,7 +406,7 @@ export function ServerSettings({
                     min={0}
                     max={65535}
                     value={hostPort}
-                    onChange={(e) => setHostPort(Number(e.target.value))}
+                    onChange={(e) => setField('hostPort', Number(e.target.value))}
                   />
                 )}
                 <div className="flex items-center justify-between text-xs text-muted-foreground">
@@ -513,7 +553,7 @@ export function ServerSettings({
                   min={0}
                   step={0.5}
                   value={cpuLimit}
-                  onChange={(e) => setCpuLimit(Number(e.target.value))}
+                  onChange={(e) => setField('cpuLimit', Number(e.target.value))}
                 />
                 <p className="text-xs text-muted-foreground">0 means no CPU quota.</p>
               </div>
@@ -525,7 +565,7 @@ export function ServerSettings({
                   min={0}
                   step={64}
                   value={memoryLimitMb}
-                  onChange={(e) => setMemoryLimitMb(Number(e.target.value))}
+                  onChange={(e) => setField('memoryLimitMb', Number(e.target.value))}
                 />
                 <p className="text-xs text-muted-foreground">0 allows the configured server RAM plus 2 GiB of overhead.</p>
               </div>

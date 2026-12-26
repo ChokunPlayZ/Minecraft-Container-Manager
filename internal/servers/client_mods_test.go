@@ -2,6 +2,7 @@ package servers
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -145,10 +146,9 @@ clientSideOnly=true
 }
 
 func TestSanitizeClientMods(t *testing.T) {
-	tempDir := t.TempDir()
-	store := &Store{dataDir: tempDir}
 	serverID := "srv-sanitize"
-	modsDir := filepath.Join(tempDir, "servers", serverID, "mods")
+	store := newTestStore(t, serverID, StateStopped)
+	modsDir := filepath.Join(store.dataPath(serverID), "mods")
 	if err := os.MkdirAll(modsDir, 0o755); err != nil {
 		t.Fatalf("mkdir failed: %v", err)
 	}
@@ -190,5 +190,77 @@ func TestSanitizeClientMods(t *testing.T) {
 	// Verify safe mod remains untouched
 	if _, err := os.Stat(safeMod); os.IsNotExist(err) {
 		t.Errorf("expected safe waystones mod to remain enabled")
+	}
+}
+
+func TestSanitizeClientModsIgnoresLinks(t *testing.T) {
+	ctx := context.Background()
+	serverID := "srv-links"
+	store := newTestStore(t, serverID, StateStopped)
+	outside := t.TempDir()
+	jar := createTestJar(t, outside, "missing-mods-checker.jar", map[string]string{"dummy.txt": "abc"})
+	dataDir := store.dataPath(serverID)
+	modsDir := filepath.Join(dataDir, "mods")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// A linked mods directory must not be inspected or renamed in.
+	if err := os.Symlink(outside, modsDir); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if got, err := store.SanitizeClientMods(ctx, serverID); !errors.Is(err, ErrInvalidPath) || len(got) != 0 {
+		t.Fatalf("linked directory: %v, %v", got, err)
+	}
+	if _, err := os.Stat(jar); err != nil {
+		t.Fatalf("file outside the server was renamed: %v", err)
+	}
+
+	// Neither is a linked jar.
+	if err := os.Remove(modsDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(modsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(modsDir, "missing-mods-checker.jar")
+	if err := os.Symlink(jar, link); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.SanitizeClientMods(ctx, serverID); err != nil || len(got) != 0 {
+		t.Fatalf("linked jar: %v, %v", got, err)
+	}
+	if _, err := os.Lstat(link); err != nil {
+		t.Fatalf("link was renamed: %v", err)
+	}
+}
+
+func TestSanitizeClientModsKeepsExistingDisabledFile(t *testing.T) {
+	serverID := "srv-collision"
+	store := newTestStore(t, serverID, StateStopped)
+	modsDir := filepath.Join(store.dataPath(serverID), "mods")
+	if err := os.MkdirAll(modsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	jar := createTestJar(t, modsDir, "missing-mods-checker.jar", map[string]string{"dummy.txt": "abc"})
+	if err := os.WriteFile(jar+".disabled", []byte("keep me"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.SanitizeClientMods(context.Background(), serverID)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("got %v, %v", got, err)
+	}
+	if data, err := os.ReadFile(jar + ".disabled"); err != nil || string(data) != "keep me" {
+		t.Fatalf("existing file was overwritten: %q, %v", data, err)
+	}
+}
+
+func TestSanitizeClientModsRequiresAServer(t *testing.T) {
+	store := newTestStore(t, "srv-known", StateStopped)
+	if _, err := store.SanitizeClientMods(context.Background(), "srv-unknown"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown server: %v", err)
+	}
+	if got, err := store.SanitizeClientMods(context.Background(), "srv-known"); err != nil || len(got) != 0 {
+		t.Fatalf("server without mods: %v, %v", got, err)
 	}
 }

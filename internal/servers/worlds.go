@@ -166,11 +166,19 @@ func (s *Store) worldServer(ctx context.Context, id string, stopped bool) (Serve
 	return srv, nil
 }
 func (s *Store) worldProperties(id string) (map[string]string, error) {
-	p, err := s.worldPath(id, "server.properties")
+	// worldPath rejects a linked file; the rooted read also rejects FIFOs.
+	if _, err := s.worldPath(id, serverPropertiesFile); err != nil {
+		return nil, err
+	}
+	root, err := s.openExistingDataRoot(id)
+	if os.IsNotExist(err) {
+		return map[string]string{}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	props, err := readProps(p)
+	defer root.Close()
+	props, err := readProps(root)
 	if os.IsNotExist(err) {
 		return map[string]string{}, nil
 	}
@@ -468,7 +476,12 @@ func (s *Store) setActiveWorld(id string, in WorldInput) error {
 	if err != nil {
 		return err
 	}
-	data, err := os.ReadFile(filename)
+	var data []byte
+	root, err := s.openExistingDataRoot(id)
+	if err == nil {
+		defer root.Close()
+		data, err = readContainedFile(root, serverPropertiesFile, maxEditBytes)
+	}
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}

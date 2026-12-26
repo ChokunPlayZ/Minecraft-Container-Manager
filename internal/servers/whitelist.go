@@ -128,7 +128,12 @@ func (s *Store) AddWhitelist(ctx context.Context, id, name string) ([]WhitelistE
 
 // RemoveWhitelist removes a player from the whitelist by name, persisting the
 // change and, when the server is running, removing the entry live via RCON.
+// Any stored name can be removed, but only a valid one is sent to the server.
 func (s *Store) RemoveWhitelist(ctx context.Context, id, name string) error {
+	unlock := s.lockWorld(id, false)
+	defer unlock()
+	s.fileEditMu.Lock()
+	defer s.fileEditMu.Unlock()
 	srv, err := s.Get(ctx, id)
 	if err != nil {
 		return err
@@ -146,7 +151,7 @@ func (s *Store) RemoveWhitelist(ctx context.Context, id, name string) error {
 	if err := s.writeWhitelist(id, kept); err != nil {
 		return err
 	}
-	if srv.State == StateRunning {
+	if srv.State == StateRunning && playerNamePattern.MatchString(name) {
 		if client, cerr := s.rconDial(ctx, id); cerr == nil && client != nil {
 			defer client.Close()
 			_, _ = client.Command("whitelist remove " + name)

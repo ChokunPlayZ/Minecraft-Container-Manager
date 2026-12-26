@@ -1,5 +1,5 @@
 import { DialogBackdrop } from './ui/dialog-backdrop';
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -13,7 +13,7 @@ import {
   UploadCloud,
   X,
 } from 'lucide-react';
-import { api, ApiError, type CreateServerInput } from '../api/client';
+import { api, ApiError, curseForgeFileTargets, type CreateServerInput } from '../api/client';
 import type {
   CurseForgeMod,
   JavaRelease,
@@ -93,9 +93,11 @@ export interface SelectedModpackState {
 
 export function CreateServerDialog({
   onCreated,
+  onCreateStart,
   onError,
 }: {
   onCreated: () => void;
+  onCreateStart?: () => void;
   onError?: (err: string) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -131,6 +133,7 @@ export function CreateServerDialog({
 
   // Modpack file upload state
   const [modpackFile, setModpackFile] = useState<File | null>(null);
+  const modpackInput = useRef<HTMLInputElement>(null);
   const [modpackManifest, setModpackManifest] = useState<ModpackManifest | null>(null);
   const [inspectingModpack, setInspectingModpack] = useState(false);
   const [inspectProgress, setInspectProgress] = useState<number | null>(null);
@@ -445,27 +448,25 @@ export function CreateServerDialog({
       if (files.length === 0) throw new Error('No files found for this modpack');
       const validFiles = files.filter((f) => !!f.downloadUrl);
       if (validFiles.length === 0) throw new Error('No direct download files found');
-      const first = validFiles[0];
+      const mappedVersions = validFiles.map((f) => {
+        const targets = curseForgeFileTargets(f.gameVersions);
+        return {
+          id: String(f.id),
+          name: f.displayName || f.fileName,
+          version_number: f.displayName || f.fileName,
+          game_versions: targets.minecraftVersions,
+          loaders: targets.loaders,
+          downloadUrl: f.downloadUrl || '',
+        };
+      });
+      const first = mappedVersions[0];
 
-      const l = (first.gameVersions?.find((v) =>
-        ['forge', 'fabric', 'neoforge', 'quilt'].includes(v.toLowerCase()),
-      ) || 'forge').toLowerCase();
-
+      const l = (first.loaders[0] || 'forge').toLowerCase();
       let detectedLoader: ServerType = 'forge';
       if (l === 'fabric' || l === 'quilt') detectedLoader = 'fabric';
       else if (l === 'neoforge') detectedLoader = 'neoforge';
-      else if (l === 'forge') detectedLoader = 'forge';
 
-      const mcVer = first.gameVersions?.find((v) => /^\d+\.\d+(\.\d+)?$/.test(v)) || '1.20.1';
-
-      const mappedVersions = validFiles.map((f) => ({
-        id: String(f.id),
-        name: f.displayName || f.fileName,
-        version_number: f.displayName || f.fileName,
-        game_versions: f.gameVersions || [],
-        loaders: [l],
-        downloadUrl: f.downloadUrl || '',
-      }));
+      const mcVer = first.game_versions[0] || '1.20.1';
 
       setSelectedPack({
         source: 'curseforge',
@@ -474,8 +475,8 @@ export function CreateServerDialog({
         icon_url: mod.logo?.thumbnailUrl,
         author: mod.authors?.[0]?.name,
         summary: mod.summary,
-        selectedVersion: String(first.id),
-        downloadUrl: first.downloadUrl || '',
+        selectedVersion: first.id,
+        downloadUrl: first.downloadUrl,
         minecraft_version: mcVer,
         loader: detectedLoader,
         loader_version: '',
@@ -558,6 +559,7 @@ export function CreateServerDialog({
     setModpackFile(null);
     setModpackManifest(null);
     setSelectedPack(null);
+    onCreateStart?.();
 
     // Execute server creation and any modpack install in the background
     void (async () => {
@@ -583,14 +585,16 @@ export function CreateServerDialog({
           onCreated();
         }
       } catch (err) {
+        let msg = err instanceof ApiError ? err.detail : (err instanceof Error ? err.message : 'Failed to create server');
         if (createdServerId && (currentCreateMode === 'search-modpack' || currentCreateMode === 'modpack')) {
           try {
             await api.deleteServer(createdServerId);
-          } catch {
-            // ignore cleanup error
+          } catch (cleanupErr) {
+            const reason = cleanupErr instanceof Error ? cleanupErr.message : 'unknown error';
+            msg += ` The new server "${input.name}" could not be removed (${reason}). Delete it from the dashboard.`;
           }
+          onCreated();
         }
-        const msg = err instanceof ApiError ? err.detail : (err instanceof Error ? err.message : 'Failed to create server');
         if (onError) {
           onError(msg);
         } else {
@@ -963,16 +967,11 @@ export function CreateServerDialog({
               {/* MODE 2: UPLOAD MODPACK ARCHIVE */}
               {createMode === 'modpack' && (
                 <div className="space-y-3">
-                  <label className="flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-border/80 bg-secondary/20 p-5 text-center hover:bg-secondary/40 hover:border-primary/50 cursor-pointer transition-colors">
-                    <input
-                      type="file"
-                      accept=".mrpack,.zip"
-                      className="hidden"
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        if (f) void onModpackSelected(f);
-                      }}
-                    />
+                  <button
+                    type="button"
+                    onClick={() => modpackInput.current?.click()}
+                    className="flex w-full flex-col items-center justify-center rounded-xl border-2 border-dashed border-border/80 bg-secondary/20 p-5 text-center hover:bg-secondary/40 hover:border-primary/50 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+                  >
                     <UploadCloud className="h-6 w-6 text-primary mb-1.5" />
                     <span className="text-xs font-bold text-foreground">
                       {modpackFile ? modpackFile.name : 'Choose or drop modpack archive (.mrpack, .zip)'}
@@ -980,7 +979,21 @@ export function CreateServerDialog({
                     <span className="text-[11px] text-muted-foreground mt-0.5">
                       Auto-detects software (Fabric/Forge), Minecraft version, and RAM
                     </span>
-                  </label>
+                  </button>
+                  <input
+                    ref={modpackInput}
+                    type="file"
+                    accept=".mrpack,.zip"
+                    className="sr-only"
+                    tabIndex={-1}
+                    aria-label="Modpack archive"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void onModpackSelected(f);
+                      // Allow choosing the same file again after an error.
+                      e.target.value = '';
+                    }}
+                  />
 
                   {inspectingModpack && (
                     <div className="rounded-xl border border-primary/20 bg-primary/5 p-3.5 animate-fadeIn">

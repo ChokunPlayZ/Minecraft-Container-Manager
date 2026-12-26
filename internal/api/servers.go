@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -187,8 +188,13 @@ func (s *Server) handleCheckPort(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_port", "Invalid port number")
 		return
 	}
+	protocol := r.URL.Query().Get("protocol")
+	if protocol != "" && protocol != "tcp" && protocol != "udp" {
+		writeError(w, http.StatusBadRequest, "invalid_protocol", "Protocol must be tcp or udp")
+		return
+	}
 	serverID := r.URL.Query().Get("server_id")
-	if checkErr := s.servers.CheckPortFree(r.Context(), serverID, port); checkErr != nil {
+	if checkErr := s.servers.CheckPortFree(r.Context(), serverID, port, protocol); checkErr != nil {
 		msg := checkErr.Error()
 		if user, ok := r.Context().Value(ctxUser).(auth.User); ok && user.Role != "administrator" && !user.AllServers {
 			msg = "Port is already in use"
@@ -273,18 +279,28 @@ func (s *Server) handleCopyServer(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleServerConsole(w http.ResponseWriter, r *http.Request) {
-	rc, err := s.servers.Console(r.Context(), r.PathValue("id"), true)
-	if err != nil {
-		s.writeServerErr(w, err)
-		return
-	}
-	defer rc.Close()
+	id := r.PathValue("id")
 	lastID := 0
 	if lastIDStr := r.Header.Get("Last-Event-ID"); lastIDStr != "" {
 		if n, err := strconv.Atoi(lastIDStr); err == nil && n > 0 {
 			lastID = n
 		}
 	}
+	rc, err := s.servers.Console(r.Context(), id, true)
+	if errors.Is(err, servers.ErrNoConsole) {
+		// Keep the stream open and attach once the server starts. An error or a
+		// closed stream would make the browser give up or reconnect in a loop.
+		rc, err = newPendingConsole(r.Context(), consolePollInterval, func(ctx context.Context) (io.ReadCloser, error) {
+			return s.servers.Console(ctx, id, true)
+		}), nil
+		// Line numbers restart with the new container's log.
+		lastID = 0
+	}
+	if err != nil {
+		s.writeServerErr(w, err)
+		return
+	}
+	defer rc.Close()
 	s.streamConsole(r.Context(), w, rc, lastID)
 }
 

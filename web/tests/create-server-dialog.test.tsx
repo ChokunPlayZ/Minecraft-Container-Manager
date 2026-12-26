@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event';
 import { CreateServerDialog } from '../src/components/create-server-dialog';
 import { api, ApiError } from '../src/api/client';
+import * as curseforge from '../src/api/curseforge';
 import type { Server } from '../src/api/types';
 
 const mockCreatedServer: Server = {
@@ -173,4 +174,71 @@ describe('CreateServerDialog', () => {
     expect(onErrorMock).toHaveBeenCalledWith('Docker daemon unavailable');
     expect(onCreatedMock).not.toHaveBeenCalled();
   });
+
+  function mockDialogApis() {
+    vi.restoreAllMocks();
+    vi.spyOn(api, 'javaVersions').mockResolvedValue([]);
+    vi.spyOn(api, 'availablePorts').mockResolvedValue({ available: [25565], used: [] });
+    vi.spyOn(api, 'listServers').mockResolvedValue([]);
+    vi.spyOn(api, 'jarVersions').mockResolvedValue([{ name: '1.21.1' }]);
+    vi.spyOn(api, 'jarBuilds').mockResolvedValue([]);
+    vi.spyOn(api, 'createServer').mockResolvedValue(mockCreatedServer);
+    vi.spyOn(curseforge, 'getCurseForgeSettings').mockResolvedValue({ configured: true } as never);
+    vi.spyOn(curseforge, 'searchCurseForge').mockResolvedValue({ data: [{ id: 7, name: 'Pack', authors: [], downloadCount: 1 }] } as never);
+    const file = (id: number, gameVersions: string[]) => ({ id, displayName: `Pack ${id}`, fileName: `pack-${id}.zip`, downloadUrl: `https://example.test/${id}.zip`, gameVersions });
+    vi.spyOn(curseforge, 'getCurseForgeFiles').mockResolvedValue([
+      file(2, ['Server', 'Forge', '1.20', '1.20.1']),
+      file(1, ['Client', 'Java 17', 'Fabric', '1.19.2']),
+    ] as never);
+  }
+
+  async function chooseCurseForgePack(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(screen.getByRole('button', { name: /create server/i }));
+    await user.click(screen.getByRole('button', { name: /search modpacks/i }));
+    await user.click(screen.getByRole('button', { name: 'CurseForge' }));
+    await user.click(await screen.findByRole('button', { name: 'Select' }));
+    return screen.findByRole('combobox', { name: 'Modpack version' });
+  }
+
+  async function submit(user: ReturnType<typeof userEvent.setup>) {
+    const buttons = screen.getAllByRole('button', { name: /create/i });
+    await user.click(buttons.find((b) => b.getAttribute('type') === 'submit')!);
+  }
+
+  it('reads the loader and Minecraft version of each CurseForge file', async () => {
+    mockDialogApis();
+    const install = vi.spyOn(api, 'installModpackRemote').mockResolvedValue({} as never);
+    const user = userEvent.setup();
+    render(<CreateServerDialog onCreated={vi.fn()} />);
+    const selector = await chooseCurseForgePack(user);
+    expect(selector).toHaveTextContent('Pack 2 (1.20.1)');
+    await user.click(selector);
+    await user.click(screen.getByRole('option', { name: 'Pack 1 (1.19.2)' }));
+    await submit(user);
+    await waitFor(() => expect(install).toHaveBeenCalled());
+    expect(api.createServer).toHaveBeenCalledWith(expect.objectContaining({ server_type: 'fabric', version: '1.19.2' }));
+  });
+
+  it.each([
+    [true, 'Install failed'],
+    [false, 'Install failed The new server "Pack" could not be removed (busy). Delete it from the dashboard.'],
+  ])('refreshes and reports a failed modpack install (server removed: %s)', async (removed, message) => {
+    mockDialogApis();
+    vi.spyOn(api, 'installModpackRemote').mockRejectedValue(new Error('Install failed'));
+    const remove = vi.spyOn(api, 'deleteServer');
+    if (removed) remove.mockResolvedValue(undefined as never);
+    else remove.mockRejectedValue(new Error('busy'));
+    const onCreated = vi.fn();
+    const onCreateStart = vi.fn();
+    const onError = vi.fn();
+    const user = userEvent.setup();
+    render(<CreateServerDialog onCreated={onCreated} onCreateStart={onCreateStart} onError={onError} />);
+    await chooseCurseForgePack(user);
+    await submit(user);
+    await waitFor(() => expect(onError).toHaveBeenCalledWith(message));
+    expect(onCreateStart).toHaveBeenCalledTimes(1);
+    // Once after creation and once after cleanup.
+    expect(onCreated).toHaveBeenCalledTimes(2);
+  });
 });
+

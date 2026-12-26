@@ -20,8 +20,10 @@ import {
   Trash2,
 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
+import { usePermissions } from '../lib/auth';
 import type { Server } from '../api/types';
 import {
+  decodeDesignerValue,
   deletePropertyFromLines,
   getCustomProperties,
   getPropertiesMap,
@@ -39,6 +41,7 @@ import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card';
 import { Input } from './ui/input';
+import { useModal } from './ui/modal';
 import { Select } from './ui/select';
 import { Switch } from './ui/switch';
 import { Textarea } from './ui/textarea';
@@ -75,12 +78,15 @@ export function PropertiesEditor({ server }: { server: Server }) {
     server.server_type === 'waterfall' ||
     server.server_type === 'bungeecord'
   ) {
-    return <ProxyConfigEditor server={server} />;
+    // Keyed so that switching servers drops edits and in-flight responses.
+    return <ProxyConfigEditor key={server.id} server={server} />;
   }
-  return <MinecraftPropertiesEditor server={server} />;
+  return <MinecraftPropertiesEditor key={server.id} server={server} />;
 }
 
 function MinecraftPropertiesEditor({ server }: { server: Server }) {
+  const canEdit = usePermissions()('servers.edit', server.id);
+  const { confirm, dialog } = useModal();
   const [rawContent, setRawContent] = useState('');
   const [initialContent, setInitialContent] = useState('');
   const [parsedLines, setParsedLines] = useState<ParsedPropertyLine[]>([]);
@@ -112,6 +118,7 @@ function MinecraftPropertiesEditor({ server }: { server: Server }) {
       setParsedLines(parseProperties(content));
       setExists(props.exists);
       setLoaded(true);
+      setSaved(false);
     } catch (err) {
       setError(err instanceof ApiError ? err.detail : 'Failed to load server.properties');
     } finally {
@@ -148,6 +155,20 @@ function MinecraftPropertiesEditor({ server }: { server: Server }) {
     }
     setViewMode(newMode);
   };
+
+  async function reload() {
+    if (
+      isDirty &&
+      !(await confirm('Reloading replaces your unsaved changes with the file on disk.', {
+        title: 'Discard unsaved changes?',
+        confirmLabel: 'Discard and reload',
+        destructive: true,
+      }))
+    ) {
+      return;
+    }
+    await load();
+  }
 
   const handlePropertyChange = (key: string, value: string) => {
     setSaved(false);
@@ -287,7 +308,7 @@ function MinecraftPropertiesEditor({ server }: { server: Server }) {
             <Button
               variant="ghost"
               size="icon"
-              onClick={() => void load()}
+              onClick={() => void reload()}
               disabled={busy}
               aria-label="Reload properties"
               className="h-8 w-8"
@@ -300,12 +321,18 @@ function MinecraftPropertiesEditor({ server }: { server: Server }) {
       </CardHeader>
 
       <CardContent className="space-y-4">
-        {exists === false && !error && (
+        {dialog}
+        {!canEdit && (
+          <p className="text-xs text-muted-foreground">
+            Read-only. Changing these settings requires the Edit configuration permission.
+          </p>
+        )}
+
+        {loaded && !exists && !error && (
           <div className="rounded-md border border-amber-500/30 bg-amber-500/10 p-2.5 text-xs text-amber-700 dark:text-amber-400 flex items-center gap-2">
             <AlertCircle className="h-4 w-4 shrink-0" />
             <span>
-              No server.properties file exists yet. A default template is preloaded; click Save to
-              create it.
+              No server.properties file exists yet. A default template is shown{canEdit ? '; click Save to create it' : ''}.
             </span>
           </div>
         )}
@@ -388,13 +415,15 @@ function MinecraftPropertiesEditor({ server }: { server: Server }) {
                   </div>
                 </div>
 
-                <MotdDesigner
-                  value={propertiesMap['motd'] ?? 'A Minecraft Server'}
-                  onChange={(newMotd) => handlePropertyChange('motd', newMotd)}
-                  serverName={server.name}
-                  serverVersion={server.version}
-                  maxPlayers={propertiesMap['max-players'] || 20}
-                />
+                <fieldset disabled={!canEdit} className="min-w-0">
+                  <MotdDesigner
+                    value={propertiesMap['motd'] ?? 'A Minecraft Server'}
+                    onChange={(newMotd) => handlePropertyChange('motd', decodeDesignerValue(newMotd))}
+                    serverName={server.name}
+                    serverVersion={server.version}
+                    maxPlayers={propertiesMap['max-players'] || 20}
+                  />
+                </fieldset>
               </div>
             )}
 
@@ -438,6 +467,7 @@ function MinecraftPropertiesEditor({ server }: { server: Server }) {
                                   id={`prop-${schema.key}`}
                                   aria-label={schema.label}
                                   checked={currentValue === 'true'}
+                                  disabled={!canEdit}
                                   onCheckedChange={(checked) =>
                                     handlePropertyChange(schema.key, checked ? 'true' : 'false')
                                   }
@@ -449,6 +479,7 @@ function MinecraftPropertiesEditor({ server }: { server: Server }) {
                               <Input
                                 id={`prop-${schema.key}`}
                                 type="number"
+                                readOnly={!canEdit}
                                 min={schema.min}
                                 max={schema.max}
                                 step={schema.step}
@@ -462,6 +493,7 @@ function MinecraftPropertiesEditor({ server }: { server: Server }) {
                               <Select
                                 id={`prop-${schema.key}`}
                                 value={currentValue}
+                                disabled={!canEdit}
                                 onValueChange={(selectedValue) => handlePropertyChange(schema.key, selectedValue)}
                                 className="h-10 text-sm"
                               >
@@ -480,6 +512,7 @@ function MinecraftPropertiesEditor({ server }: { server: Server }) {
                                   type={showRconPassword ? 'text' : 'password'}
                                   value={currentValue}
                                   placeholder={schema.placeholder}
+                                  readOnly={!canEdit}
                                   onChange={(e) => handlePropertyChange(schema.key, e.target.value)}
                                   className="h-10 pr-10 text-sm"
                                 />
@@ -505,6 +538,7 @@ function MinecraftPropertiesEditor({ server }: { server: Server }) {
                                 type="text"
                                 value={currentValue}
                                 placeholder={schema.placeholder}
+                                readOnly={!canEdit}
                                 onChange={(e) => handlePropertyChange(schema.key, e.target.value)}
                                 className="h-10 text-sm"
                               />
@@ -545,19 +579,22 @@ function MinecraftPropertiesEditor({ server }: { server: Server }) {
                         </span>
                         <Input
                           value={item.value}
+                          readOnly={!canEdit}
                           onChange={(e) => handlePropertyChange(item.key, e.target.value)}
                           className="h-7 text-xs font-mono flex-1"
                         />
-                        <Button aria-label="Delete property"
-                          type="button"
-                          variant="ghost"
-                          size="icon"
-                          onClick={() => handleDeleteProperty(item.key)}
-                          className="h-7 w-7 text-destructive hover:text-destructive hover:bg-destructive/10"
-                          title="Delete property"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
+                        {canEdit && (
+                          <Button aria-label="Delete property"
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            onClick={() => handleDeleteProperty(item.key)}
+                            className="h-7 w-7 text-destructive hover:text-destructive hover:bg-destructive/10"
+                            title="Delete property"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -568,38 +605,40 @@ function MinecraftPropertiesEditor({ server }: { server: Server }) {
                 )}
 
                 {/* Add new custom property form */}
-                <div className="pt-2 border-t border-border/60">
-                  <span className="text-xs font-medium text-foreground block mb-1.5">
-                    Add New Property
-                  </span>
-                  <div className="flex flex-col sm:flex-row items-center gap-2">
-                    <Input
-                      placeholder="Property key (e.g. view-distance-no-tick)"
-                      value={newKey}
-                      onChange={(e) => setNewKey(e.target.value)}
-                      className="h-10 text-sm"
-                    />
-                    <Input
-                      placeholder="Value"
-                      value={newVal}
-                      onChange={(e) => setNewVal(e.target.value)}
-                      className="h-10 text-sm"
-                    />
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      onClick={handleAddCustomProperty}
-                      className="h-8 text-xs shrink-0 w-full sm:w-auto gap-1"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      Add
-                    </Button>
+                {canEdit && (
+                  <div className="pt-2 border-t border-border/60">
+                    <span className="text-xs font-medium text-foreground block mb-1.5">
+                      Add New Property
+                    </span>
+                    <div className="flex flex-col sm:flex-row items-center gap-2">
+                      <Input
+                        placeholder="Property key (e.g. view-distance-no-tick)"
+                        value={newKey}
+                        onChange={(e) => setNewKey(e.target.value)}
+                        className="h-10 text-sm"
+                      />
+                      <Input
+                        placeholder="Value"
+                        value={newVal}
+                        onChange={(e) => setNewVal(e.target.value)}
+                        className="h-10 text-sm"
+                      />
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        onClick={handleAddCustomProperty}
+                        className="h-8 text-xs shrink-0 w-full sm:w-auto gap-1"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        Add
+                      </Button>
+                    </div>
+                    {customError && (
+                      <p className="text-xs text-destructive mt-1">{customError}</p>
+                    )}
                   </div>
-                  {customError && (
-                    <p className="text-xs text-destructive mt-1">{customError}</p>
-                  )}
-                </div>
+                )}
               </div>
             )}
           </div>
@@ -616,6 +655,7 @@ function MinecraftPropertiesEditor({ server }: { server: Server }) {
               className="min-h-[380px] font-mono text-xs leading-relaxed whitespace-pre bg-card/60"
               value={rawContent}
               spellCheck={false}
+              readOnly={!canEdit}
               onChange={(e) => {
                 setSaved(false);
                 setRawContent(e.target.value);
@@ -641,10 +681,12 @@ function MinecraftPropertiesEditor({ server }: { server: Server }) {
             )}
           </div>
 
-          <Button onClick={() => void save()} disabled={busy || !loaded} className="gap-1.5">
-            <Save className="h-4 w-4" />
-            {busy ? 'Saving...' : 'Save Properties'}
-          </Button>
+          {canEdit && (
+            <Button onClick={() => void save()} disabled={busy || !loaded} className="gap-1.5">
+              <Save className="h-4 w-4" />
+              {busy ? 'Saving...' : 'Save Properties'}
+            </Button>
+          )}
         </div>
       </CardContent>
     </Card>

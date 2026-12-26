@@ -91,6 +91,24 @@ export interface Me extends Partial<UserAccess> {
   created_at?: string;
 }
 
+/** Login answers this, without a session, when the account needs a TOTP code. */
+export interface TwoFactorChallenge {
+  '2fa_required': true;
+}
+
+export type LoginResult = Me | TwoFactorChallenge;
+
+/** go-webauthn wraps the browser options in `publicKey`; binary fields are base64url. */
+export interface PasskeyRegistrationBegin {
+  registration_id: string;
+  options: { publicKey: PublicKeyCredentialCreationOptionsJSON };
+}
+
+export interface PasskeyLoginBegin {
+  login_id: string;
+  options: { publicKey: PublicKeyCredentialRequestOptionsJSON; mediation?: CredentialMediationRequirement };
+}
+
 export interface PasskeyMeta {
   id: string;
   name: string;

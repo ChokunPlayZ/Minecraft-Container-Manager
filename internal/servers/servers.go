@@ -64,6 +64,9 @@ const (
 	StateBuilding   = "building"
 )
 
+// ErrNoConsole is returned when a server has no console output to stream yet.
+var ErrNoConsole = errors.New("server has no console yet")
+
 // ErrNotFound is returned when a server id does not exist.
 var ErrNotFound = errors.New("server not found")
 
@@ -851,9 +854,10 @@ func (s *Store) ensurePortFree(ctx context.Context, id string, port int, proto s
 	return nil
 }
 
-// CheckPortFree checks if a port is available for a server on any protocol.
-func (s *Store) CheckPortFree(ctx context.Context, id string, port int) error {
-	return s.ensurePortFree(ctx, id, port, "")
+// CheckPortFree checks if a port is available for a server. proto is "tcp" or
+// "udp"; empty requires the port to be free on both.
+func (s *Store) CheckPortFree(ctx context.Context, id string, port int, proto string) error {
+	return s.ensurePortFree(ctx, id, port, proto)
 }
 
 // Delete removes a server record and its container if one exists.
@@ -890,16 +894,40 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 	return nil
 }
 
+// readInstallState returns the installing or building state recorded in
+// .mcm_state, or "" when there is none that can be read safely.
+func (s *Store) readInstallState(id string) string {
+	root, err := s.openExistingDataRoot(id)
+	if err != nil {
+		return ""
+	}
+	defer root.Close()
+	content, err := readContainedFile(root, ".mcm_state", 4096)
+	if err != nil {
+		return ""
+	}
+	if state := strings.TrimSpace(string(content)); state == StateInstalling || state == StateBuilding {
+		return state
+	}
+	return ""
+}
+
+// readServerDir lists a directory beneath a server root without blocking.
+func (s *Store) readServerDir(id, name string) ([]fs.DirEntry, error) {
+	root, err := s.openExistingDataRoot(id)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return fs.ReadDir(storage.DirFS(root), name)
+}
+
 // pendingInitialState detects whether a server is currently running or about to run
 // an installer or build step (e.g. Forge installer, Spigot BuildTools, or Sponge libraries download).
 func (s *Store) pendingInitialState(id string, srv Server) string {
 	dataDir := s.dataPath(id)
-	stateFile := filepath.Join(dataDir, ".mcm_state")
-	if content, err := os.ReadFile(stateFile); err == nil {
-		st := strings.TrimSpace(string(content))
-		if st == StateInstalling || st == StateBuilding {
-			return st
-		}
+	if st := s.readInstallState(id); st != "" {
+		return st
 	}
 	serverJar := filepath.Join(dataDir, "server.jar")
 	runSh := filepath.Join(dataDir, "run.sh")
@@ -935,7 +963,7 @@ func (s *Store) pendingInitialState(id string, srv Server) string {
 		if fi, err := os.Stat(libDir); os.IsNotExist(err) || (err == nil && !fi.IsDir()) {
 			return StateInstalling
 		}
-		if entries, err := os.ReadDir(libDir); err == nil && len(entries) == 0 {
+		if entries, err := s.readServerDir(id, "libraries"); err == nil && len(entries) == 0 {
 			return StateInstalling
 		}
 	}
@@ -1265,12 +1293,8 @@ func (s *Store) Status(ctx context.Context, id string) (Server, error) {
 		return srv, nil
 	}
 	if mapped == StateRunning {
-		stateFile := filepath.Join(s.dataPath(id), ".mcm_state")
-		if content, err := os.ReadFile(stateFile); err == nil {
-			subState := strings.TrimSpace(string(content))
-			if subState == StateInstalling || subState == StateBuilding {
-				mapped = subState
-			}
+		if subState := s.readInstallState(id); subState != "" {
+			mapped = subState
 		}
 	}
 	if mapped != srv.State {
@@ -1406,20 +1430,21 @@ func calculateDirSize(path string) uint64 {
 	return uint64(total)
 }
 
-// Console streams container logs for a server.
+// Console streams container logs for a server. It is read-only: a server with
+// no container, or one that has never been started, returns ErrNoConsole.
 func (s *Store) Console(ctx context.Context, id string, follow bool) (io.ReadCloser, error) {
-	mu := s.lifecycleLock(id)
-	mu.Lock()
-	defer mu.Unlock()
 	srv, err := s.Get(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	if srv.ContainerID == "" {
-		srv, err = s.ensureContainer(ctx, srv)
-		if err != nil {
-			return nil, err
-		}
+	if srv.ContainerID == "" || isDockerNil(s.docker) {
+		return nil, ErrNoConsole
+	}
+	// Following a container that has not started ends at once, so report it as
+	// having no console yet and let the caller wait for it to start.
+	inspect, err := s.docker.Inspect(ctx, srv.ContainerID)
+	if errdefs.IsNotFound(err) || (err == nil && inspect.Status == "created") {
+		return nil, ErrNoConsole
 	}
 	return s.docker.Logs(ctx, srv.ContainerID, follow)
 }
@@ -1791,6 +1816,11 @@ func (s *Store) Export(ctx context.Context, id string, w io.Writer) error {
 	if fi, err := os.Stat(srcDir); err != nil || !fi.IsDir() {
 		return fmt.Errorf("server data directory %s is not accessible", srcDir)
 	}
+	root, err := storage.OpenServer(s.dataDir, id)
+	if err != nil {
+		return fmt.Errorf("open server directory: %w", err)
+	}
+	defer root.Close()
 
 	zw := zip.NewWriter(w)
 	manifestWriter, err := zw.Create(exportManifestName)
@@ -1808,7 +1838,9 @@ func (s *Store) Export(ctx context.Context, id string, w io.Writer) error {
 		_ = zw.Close()
 		return err
 	}
-	err = filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
+	// Server code controls the directory and may swap entries during the walk,
+	// so list and open everything beneath the server root.
+	err = fs.WalkDir(storage.DirFS(root), ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -1817,48 +1849,14 @@ func (s *Store) Export(ctx context.Context, id string, w io.Writer) error {
 			return ctx.Err()
 		default:
 		}
-		rel, err := filepath.Rel(srcDir, path)
-		if err != nil {
-			return err
-		}
-		if rel == "." || rel == exportManifestName {
+		if name == "." || name == exportManifestName {
 			return nil
 		}
 		// Export only regular files and directories, never symlinks or devices.
 		if !d.IsDir() && !d.Type().IsRegular() {
 			return nil
 		}
-
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		hdr, err := zip.FileInfoHeader(info)
-		if err != nil {
-			return err
-		}
-		hdr.Name = filepath.ToSlash(rel)
-		if d.IsDir() {
-			hdr.Name += "/"
-		} else {
-			hdr.Method = zip.Deflate
-		}
-		writer, err := zw.CreateHeader(hdr)
-		if err != nil {
-			return err
-		}
-		if !d.IsDir() {
-			f, err := os.Open(path)
-			if err != nil {
-				return err
-			}
-			_, err = io.Copy(writer, f)
-			_ = f.Close()
-			if err != nil {
-				return err
-			}
-		}
-		return nil
+		return exportEntry(zw, root, name, d.IsDir())
 	})
 	if err != nil {
 		_ = zw.Close()
@@ -1867,9 +1865,48 @@ func (s *Store) Export(ctx context.Context, id string, w io.Writer) error {
 	return zw.Close()
 }
 
+// exportEntry adds one walked directory or file to the archive. The header
+// describes what was actually opened, not what the listing saw earlier.
+func exportEntry(zw *zip.Writer, root *os.Root, name string, isDir bool) error {
+	var f *os.File
+	var info fs.FileInfo
+	var err error
+	if isDir {
+		if info, err = root.Lstat(name); err == nil && !info.IsDir() {
+			err = storage.ErrUnsafe
+		}
+	} else if f, err = storage.OpenListedRegular(root, name); err == nil {
+		defer f.Close()
+		info, err = f.Stat()
+	}
+	if err != nil {
+		return fmt.Errorf("export %s: %w", name, err)
+	}
+	hdr, err := zip.FileInfoHeader(info)
+	if err != nil {
+		return err
+	}
+	hdr.Name = name
+	if isDir {
+		hdr.Name += "/"
+	} else {
+		hdr.Method = zip.Deflate
+	}
+	writer, err := zw.CreateHeader(hdr)
+	if err != nil || isDir {
+		return err
+	}
+	_, err = io.Copy(writer, f)
+	return err
+}
+
 // Copy creates a duplicate of an existing server with the specified configuration
 // and file inclusion/exclusion options.
 func (s *Store) Copy(ctx context.Context, id string, in CopyInput) (Server, error) {
+	// Held until the files are copied so the source cannot be restored,
+	// reinstalled or deleted underneath the copy.
+	unlockWorld := s.lockWorld(id, false)
+	defer unlockWorld()
 	src, err := s.Get(ctx, id)
 	if err != nil {
 		return Server{}, err
@@ -1896,26 +1933,6 @@ func (s *Store) Copy(ctx context.Context, id string, in CopyInput) (Server, erro
 		return Server{}, err
 	}
 
-	var port int
-	if in.HostPort > 0 {
-		if in.HostPort < 1 || in.HostPort > 65535 {
-			return Server{}, fmt.Errorf("host_port must be between 1 and 65535")
-		}
-		if err := s.ensurePortFree(ctx, "", in.HostPort, docker.PrimaryProtocol(src.ServerType)); err != nil {
-			return Server{}, err
-		}
-		port = in.HostPort
-	} else {
-		var err error
-		port, err = s.ports.Allocate(ctx)
-		if err != nil {
-			return Server{}, fmt.Errorf("allocate port: %w", err)
-		}
-	}
-
-	newID := uuid.NewString()
-	now := time.Now().UTC().Format(time.RFC3339)
-
 	javaVer := in.JavaVersion
 	if javaVer <= 0 {
 		javaVer = src.JavaVersion
@@ -1924,40 +1941,93 @@ func (s *Store) Copy(ctx context.Context, id string, in CopyInput) (Server, erro
 		}
 	}
 
-	// Persist server record in stopped state.
-	// ExtraPorts are not automatically copied to avoid port conflicts with the source container.
-	_, err = s.db.ExecContext(ctx,
-		`INSERT INTO servers (id, name, server_type, version, build, ram_mb, cpu_limit, memory_limit_mb, host_port, extra_ports, container_id, state, created_at, updated_at, java_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', '', ?, ?, ?, ?)`,
-		newID, in.Name, src.ServerType, src.Version, src.Build, ramMB, cpuLimit, memLimit, port, StateStopped, now, now, javaVer)
-	if err != nil {
-		return Server{}, fmt.Errorf("insert server: %w", err)
+	newID := uuid.NewString()
+	if err := s.insertCopy(ctx, newID, src, in.Name, in.HostPort, ramMB, cpuLimit, memLimit, javaVer); err != nil {
+		return Server{}, err
 	}
+	committed := false
+	defer func() {
+		if committed {
+			return
+		}
+		// Clean up even when the copy failed because the request was canceled.
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = os.RemoveAll(s.dataPath(newID))
+		_, _ = s.db.ExecContext(cleanupCtx, `DELETE FROM servers WHERE id = ?`, newID)
+	}()
 
 	if err := s.copyBackupSchedules(ctx, src.ID, newID); err != nil {
-		_, _ = s.db.ExecContext(ctx, `DELETE FROM servers WHERE id=?`, newID)
 		return Server{}, fmt.Errorf("copy backup schedules: %w", err)
 	}
-
-	srcDir := s.dataPath(src.ID)
-	dstDir := s.dataPath(newID)
-
-	if err := s.copyServerFiles(ctx, srcDir, dstDir, in); err != nil {
-		_ = os.RemoveAll(dstDir)
-		_, _ = s.db.ExecContext(ctx, `DELETE FROM servers WHERE id = ?`, newID)
+	if err := s.copyServerFiles(ctx, src.ID, newID, in); err != nil {
 		return Server{}, fmt.Errorf("copy server files: %w", err)
 	}
+	committed = true
 
 	return s.Get(ctx, newID)
 }
 
-func (s *Store) copyServerFiles(ctx context.Context, srcDir, dstDir string, in CopyInput) error {
-	fi, err := os.Stat(srcDir)
-	if err != nil || !fi.IsDir() {
-		return os.MkdirAll(dstDir, 0o755)
+// insertCopy reserves a host port and persists the copy's record as a stopped
+// server. ExtraPorts are not copied, to avoid conflicts with the source.
+func (s *Store) insertCopy(ctx context.Context, newID string, src Server, name string, hostPort, ramMB int, cpuLimit float64, memLimit, javaVer int) error {
+	s.portConfigMu.Lock()
+	defer s.portConfigMu.Unlock()
+
+	port := hostPort
+	if hostPort > 0 {
+		if hostPort > 65535 {
+			return fmt.Errorf("host_port must be between 1 and 65535")
+		}
+		if err := s.ensurePortFree(ctx, "", hostPort, docker.PrimaryProtocol(src.ServerType)); err != nil {
+			return err
+		}
+	} else {
+		var err error
+		port, err = s.ports.Allocate(ctx)
+		if err != nil {
+			return fmt.Errorf("allocate port: %w", err)
+		}
 	}
-	if err := os.MkdirAll(dstDir, 0o755); err != nil {
-		return err
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	for attempt := 0; ; attempt++ {
+		_, err := s.db.ExecContext(ctx,
+			`INSERT INTO servers (id, name, server_type, version, build, ram_mb, cpu_limit, memory_limit_mb, host_port, extra_ports, container_id, state, created_at, updated_at, java_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', '', ?, ?, ?, ?)`,
+			newID, name, src.ServerType, src.Version, src.Build, ramMB, cpuLimit, memLimit, port, StateStopped, now, now, javaVer)
+		if err == nil {
+			return nil
+		}
+		if !isPortReservationError(err) {
+			return fmt.Errorf("insert server: %w", err)
+		}
+		if hostPort > 0 {
+			return fmt.Errorf("%w: host port was reserved concurrently", ErrPortInUse)
+		}
+		if attempt == 19 {
+			return fmt.Errorf("%w: repeated reservation conflicts", ErrPortInUse)
+		}
+		port, err = s.ports.Allocate(ctx)
+		if err != nil {
+			return fmt.Errorf("allocate port: %w", err)
+		}
 	}
+}
+
+// copyServerFiles copies the directories and regular files of one server to
+// another. Server code controls the source, so links and special files are
+// skipped and every path is opened beneath its server's root.
+func (s *Store) copyServerFiles(ctx context.Context, srcID, dstID string, in CopyInput) error {
+	src, err := storage.OpenServer(s.dataDir, srcID)
+	if err != nil {
+		return fmt.Errorf("open source directory: %w", err)
+	}
+	defer src.Close()
+	dst, err := storage.OpenServer(s.dataDir, dstID)
+	if err != nil {
+		return fmt.Errorf("open destination directory: %w", err)
+	}
+	defer dst.Close()
 
 	includeWorld := in.IncludeWorld == nil || *in.IncludeWorld
 	includeConfig := in.IncludeConfig == nil || *in.IncludeConfig
@@ -1967,14 +2037,9 @@ func (s *Store) copyServerFiles(ctx context.Context, srcDir, dstDir string, in C
 	includeLogs := in.IncludeLogs != nil && *in.IncludeLogs
 	customExcludes := in.CustomExcludes
 
-	levelName := "world"
-	if props, err := readProps(filepath.Join(srcDir, "server.properties")); err == nil {
-		if ln := strings.TrimSpace(props["level-name"]); ln != "" {
-			levelName = ln
-		}
-	}
+	levelName := copyLevelName(src)
 
-	return filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
+	return fs.WalkDir(storage.DirFS(src), ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -1984,16 +2049,13 @@ func (s *Store) copyServerFiles(ctx context.Context, srcDir, dstDir string, in C
 		default:
 		}
 
-		rel, err := filepath.Rel(srcDir, path)
-		if err != nil {
-			return err
-		}
-		if rel == "." {
+		if name == "." {
 			return nil
 		}
+		rel := filepath.FromSlash(name)
 
-		// Always exclude socket files and ephemeral lock files
-		if d.Type()&fs.ModeSocket != 0 || d.Name() == "session.lock" || d.Name() == ".session.lock" {
+		// Copy only directories and regular files, never ephemeral lock files
+		if (!d.IsDir() && !d.Type().IsRegular()) || d.Name() == "session.lock" || d.Name() == ".session.lock" {
 			return nil
 		}
 
@@ -2014,7 +2076,7 @@ func (s *Store) copyServerFiles(ctx context.Context, srcDir, dstDir string, in C
 		}
 
 		// Check world exclusion
-		if !includeWorld && isWorldDirectory(srcDir, rel, levelName) {
+		if !includeWorld && isWorldDirectory(src, rel, levelName) {
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
@@ -2053,38 +2115,44 @@ func (s *Store) copyServerFiles(ctx context.Context, srcDir, dstDir string, in C
 			return nil
 		}
 
-		targetPath := filepath.Join(dstDir, rel)
 		if d.IsDir() {
-			return os.MkdirAll(targetPath, 0o755)
+			return dst.MkdirAll(rel, 0o755)
 		}
-
-		if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
-			return err
-		}
-
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-
-		srcFile, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		defer srcFile.Close()
-
-		dstFile, err := os.OpenFile(targetPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, info.Mode().Perm())
-		if err != nil {
-			return err
-		}
-		defer dstFile.Close()
-
-		if _, err := io.Copy(dstFile, srcFile); err != nil {
-			return err
-		}
-
-		return dstFile.Close()
+		return copyServerFile(ctx, src, dst, name)
 	})
+}
+
+func copyServerFile(ctx context.Context, src, dst *os.Root, name string) error {
+	in, err := storage.OpenListedRegular(src, name)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", name, err)
+	}
+	defer in.Close()
+	info, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	if err := dst.MkdirAll(filepath.Dir(filepath.FromSlash(name)), 0o755); err != nil {
+		return err
+	}
+	out, err := dst.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, info.Mode().Perm())
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	if _, err := storage.Copy(ctx, out, in, math.MaxInt64); err != nil {
+		return fmt.Errorf("copy %s: %w", name, err)
+	}
+	return out.Close()
+}
+
+// copyLevelName reads level-name from server.properties, ignoring a missing or
+// unsafe file in favor of the default.
+func copyLevelName(root *os.Root) string {
+	if props, err := readProps(root); err == nil && props["level-name"] != "" {
+		return props["level-name"]
+	}
+	return "world"
 }
 
 func getFirstPathSegment(rel string) string {
@@ -2095,7 +2163,7 @@ func getFirstPathSegment(rel string) string {
 	return slash
 }
 
-func isWorldDirectory(srcDir, rel, levelName string) bool {
+func isWorldDirectory(root *os.Root, rel, levelName string) bool {
 	first := getFirstPathSegment(rel)
 	lowerFirst := strings.ToLower(first)
 
@@ -2108,7 +2176,7 @@ func isWorldDirectory(srcDir, rel, levelName string) bool {
 	}
 
 	// Check if the top-level directory contains a level.dat
-	if _, err := os.Stat(filepath.Join(srcDir, first, "level.dat")); err == nil {
+	if _, err := root.Stat(filepath.Join(first, "level.dat")); err == nil {
 		return true
 	}
 

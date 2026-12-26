@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -113,57 +114,52 @@ func (f *fakeRuntime) SendConsole(_ context.Context, _ string, cmd string) error
 	return nil
 }
 
-// TestConsoleProvisionsContainer verifies that opening the console for a server
-// with no container auto-provisions one (via Create) and returns logs instead
-// of erroring with "server has no container".
-func TestConsoleProvisionsContainer(t *testing.T) {
-	dir := t.TempDir()
-	dbHandle, err := db.Open(filepath.Join(dir, "mcm.db"))
-	if err != nil {
-		t.Fatalf("open db: %v", err)
-	}
-	fake := &fakeRuntime{}
-	s := &Store{db: dbHandle.DB, docker: fake, dataDir: dir}
+// Viewing the console is read-only: without a started container it reports that
+// there is no output, and never provisions, downloads or changes anything.
+func TestConsoleDoesNotProvision(t *testing.T) {
+	for _, tc := range []struct {
+		name, containerID string
+		inspect           *docker.ContainerState
+	}{
+		{name: "no container"},
+		{name: "never started", containerID: "new-cid", inspect: &docker.ContainerState{Status: "created"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			dbHandle, err := db.Open(filepath.Join(dir, "mcm.db"))
+			if err != nil {
+				t.Fatalf("open db: %v", err)
+			}
+			fake := &fakeRuntime{inspectState: tc.inspect}
+			s := &Store{db: dbHandle.DB, docker: fake, dataDir: dir}
+			id := uuid.NewString()
+			insertServerForConsoleCmd(t, dbHandle, id, StateStopped)
+			if _, err := dbHandle.DB.Exec(`UPDATE servers SET container_id=?`, tc.containerID); err != nil {
+				t.Fatal(err)
+			}
+			before, err := s.Get(context.Background(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
 
-	id := uuid.NewString()
-	now := time.Now().UTC().Format(time.RFC3339)
-	if _, err := dbHandle.DB.ExecContext(context.Background(),
-		`INSERT INTO servers (id, name, server_type, version, build, ram_mb, cpu_limit, memory_limit_mb, host_port, extra_ports, container_id, state, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?)`,
-		id, "console-test", "paper", "1.21.1", "120", 2048, 0, 0, 25601, "[]", StateStopped, now, now); err != nil {
-		t.Fatalf("insert server: %v", err)
-	}
-
-	rc, err := s.Console(context.Background(), id, false)
-	if err != nil {
-		t.Fatalf("Console: %v", err)
-	}
-	defer rc.Close()
-	buf, _ := io.ReadAll(rc)
-	if string(buf) != "console output" {
-		t.Errorf("console output = %q, want %q", string(buf), "console output")
-	}
-	if !fake.created {
-		t.Fatal("expected the store to auto-create a container when none exists")
-	}
-	if fake.lastOpts.ServerType != "paper" || fake.lastOpts.HostPort != 25601 {
-		t.Errorf("unexpected create opts: %+v", fake.lastOpts)
-	}
-
-	// The provisioned container id must be persisted so subsequent calls reuse
-	// the same container rather than creating a new one.
-	got, err := s.Get(context.Background(), id)
-	if err != nil {
-		t.Fatalf("get after console: %v", err)
-	}
-	if got.ContainerID != fake.createID {
-		t.Errorf("persisted ContainerID = %q, want %q", got.ContainerID, fake.createID)
+			if _, err := s.Console(context.Background(), id, true); !errors.Is(err, ErrNoConsole) {
+				t.Fatalf("Console error = %v, want ErrNoConsole", err)
+			}
+			after, err := s.Get(context.Background(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fake.created || after.ContainerID != before.ContainerID || after.State != before.State {
+				t.Fatalf("console changed the server: created=%v %+v", fake.created, after)
+			}
+			if _, err := os.Stat(s.dataPath(id)); !os.IsNotExist(err) {
+				t.Fatalf("console touched the data directory: %v", err)
+			}
+		})
 	}
 }
 
-// TestConsoleWithoutContainerUsedToError is a regression guard: the previous
-// behavior returned a bare error before provisioning. This test asserts the
-// error path is gone in favor of auto-provisioning.
+// An existing container is used as it is.
 func TestConsoleReusesExistingContainer(t *testing.T) {
 	dir := t.TempDir()
 	dbHandle, err := db.Open(filepath.Join(dir, "mcm.db"))

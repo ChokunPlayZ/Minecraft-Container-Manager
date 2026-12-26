@@ -47,28 +47,47 @@ func (p *Passkeys) Add(ctx context.Context, userID string, name string, cred *we
 	return err
 }
 
-// ListByUser returns every passkey credential owned by the user.
-func (p *Passkeys) ListByUser(ctx context.Context, userID string) ([]webauthn.Credential, error) {
+// NamedPasskey is a stored credential with its human-friendly label.
+type NamedPasskey struct {
+	Name       string
+	Credential webauthn.Credential
+}
+
+// ListNamedByUser returns the user's passkeys with their labels, oldest first.
+func (p *Passkeys) ListNamedByUser(ctx context.Context, userID string) ([]NamedPasskey, error) {
 	rows, err := p.db.QueryContext(ctx,
-		`SELECT credential FROM passkeys WHERE user_id = ? ORDER BY created_at`, userID)
+		`SELECT name, credential FROM passkeys WHERE user_id = ? ORDER BY created_at`, userID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	var creds []webauthn.Credential
+	var passkeys []NamedPasskey
 	for rows.Next() {
+		var passkey NamedPasskey
 		var raw string
-		if err := rows.Scan(&raw); err != nil {
+		if err := rows.Scan(&passkey.Name, &raw); err != nil {
 			return nil, err
 		}
-		var cred webauthn.Credential
-		if err := json.Unmarshal([]byte(raw), &cred); err != nil {
+		if err := json.Unmarshal([]byte(raw), &passkey.Credential); err != nil {
 			return nil, err
 		}
-		creds = append(creds, cred)
+		passkeys = append(passkeys, passkey)
 	}
-	return creds, rows.Err()
+	return passkeys, rows.Err()
+}
+
+// ListByUser returns every passkey credential owned by the user.
+func (p *Passkeys) ListByUser(ctx context.Context, userID string) ([]webauthn.Credential, error) {
+	passkeys, err := p.ListNamedByUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	var creds []webauthn.Credential
+	for _, passkey := range passkeys {
+		creds = append(creds, passkey.Credential)
+	}
+	return creds, nil
 }
 
 // GetByCredentialID returns the owning user ID for a passkey credential ID.

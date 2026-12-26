@@ -15,6 +15,7 @@ import type {
   ExtraPort,
   InstallInfo,
   Me,
+  LoginResult,
   Server,
   ServerStats,
   PerformanceHistory,
@@ -53,6 +54,8 @@ import type {
   UnzipResult,
   User,
   PasskeyMeta,
+  PasskeyRegistrationBegin,
+  PasskeyLoginBegin,
   DNSRecord,
   DNSStatusResponse,
   ServerDNSResponse,
@@ -178,6 +181,18 @@ interface ModDownloadOptions {
   allowChannelSwitch?: boolean;
 }
 
+// CurseForge mixes loader, environment and Java names into a file's game versions.
+// Minecraft releases come back newest first, with snapshots only when there are none.
+export function curseForgeFileTargets(gameVersions: string[] = []) {
+  const newestFirst = (pattern: RegExp) =>
+    gameVersions.filter((v) => pattern.test(v)).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+  const releases = newestFirst(/^\d+\.\d+(\.\d+)?$/);
+  return {
+    minecraftVersions: releases.length > 0 ? releases : newestFirst(/^\d{2}w\d{2}[a-z]$/),
+    loaders: gameVersions.filter((v) => ['forge', 'fabric', 'neoforge', 'quilt'].includes(v.toLowerCase())),
+  };
+}
+
 export const api = {
   panelHealth: (signal: AbortSignal) => request<{ status: string }>('/healthz', { cache: 'no-store', signal }),
   listSchedules: (id: string) => request<{ schedules: ScheduledTask[]; default_timezone: string }>(`/api/servers/${id}/schedules`),
@@ -191,8 +206,8 @@ export const api = {
   onboarding: (email: string, password: string) =>
     request<Me>('/api/onboarding', { method: 'POST', body: JSON.stringify({ email, password }) }),
 
-  login: (email: string, password: string) =>
-    request<Me>('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
+  login: (email: string, password: string, totpCode?: string) =>
+    request<LoginResult>('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password, totp_code: totpCode }) }),
 
   logout: () => request<void>('/api/auth/logout', { method: 'POST' }),
 
@@ -401,15 +416,21 @@ export const api = {
   passkeyList: () => request<PasskeyMeta[]>('/api/passkey'),
 
   passkeyRegisterBegin: () =>
-    request<{ registration_id: string; options: PublicKeyCredentialCreationOptions }>(
-      '/api/passkey/register/begin',
-      { method: 'POST' },
-    ),
+    request<PasskeyRegistrationBegin>('/api/passkey/register/begin', { method: 'POST' }),
 
   passkeyRegisterFinish: (registration_id: string, credential: unknown, name?: string) =>
     request<{ ok: boolean }>('/api/passkey/register/finish', {
       method: 'POST',
       body: JSON.stringify({ registration_id, name, ...(credential as object) }),
+    }),
+
+  passkeyLoginBegin: () =>
+    request<PasskeyLoginBegin>('/api/passkey/login/begin', { method: 'POST' }),
+
+  passkeyLoginFinish: (login_id: string, credential: unknown) =>
+    request<{ ok: boolean }>('/api/passkey/login/finish', {
+      method: 'POST',
+      body: JSON.stringify({ login_id, ...(credential as object) }),
     }),
 
   passkeyDelete: (id: string) =>
@@ -529,9 +550,10 @@ export const api = {
       },
     ),
 
-  getModAvailableVersions: (serverId: string, modName: string) => {
+  getModAvailableVersions: (serverId: string, modName: string, targetVersion?: string) => {
+    const query = targetVersion ? `?${new URLSearchParams({ target_version: targetVersion })}` : '';
     return request<AvailableModJar[]>(
-      `/api/servers/${serverId}/mods/${encodeURIComponent(modName)}/versions`,
+      `/api/servers/${serverId}/mods/${encodeURIComponent(modName)}/versions${query}`,
     );
   },
 

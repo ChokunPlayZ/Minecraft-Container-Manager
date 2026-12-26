@@ -8,6 +8,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/mcm-panel/mcm/internal/storage"
 	"io"
+	"io/fs"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -106,12 +108,12 @@ func writeModMeta(modsDir, filename string, meta ModDownloadMeta, extraKeys ...s
 	return saveModsMeta(modsDir, m)
 }
 func readModsMetaChecked(dir string) (map[string]ModDownloadMeta, error) {
-	root, err := os.OpenRoot(dir)
+	root, name, err := openModParent(dir)
 	if err != nil {
 		return nil, err
 	}
 	defer root.Close()
-	f, err := storage.OpenRegular(root, ".mcm_mods_meta.json")
+	f, err := storage.OpenRegular(root, name+"/.mcm_mods_meta.json")
 	if os.IsNotExist(err) {
 		return map[string]ModDownloadMeta{}, nil
 	}
@@ -128,6 +130,37 @@ func readModsMetaChecked(dir string) (map[string]ModDownloadMeta, error) {
 	}
 	return m, nil
 }
+
+// openModParent opens the server or staging root holding the mods or plugins
+// directory dir. Server code can swap dir for a link, so reads go through the
+// parent, which it cannot replace. A missing dir is reported as not existing.
+func openModParent(dir string) (*os.Root, string, error) {
+	root, err := os.OpenRoot(filepath.Dir(dir))
+	if err != nil {
+		return nil, "", err
+	}
+	name := filepath.Base(dir)
+	if _, err = root.Lstat(name); err != nil {
+		root.Close()
+		return nil, "", err
+	}
+	return root, name, nil
+}
+
+// readModDir lists a mods or plugins directory without following a link or
+// blocking on a FIFO put in its place.
+func readModDir(dir string) ([]fs.DirEntry, error) {
+	root, name, err := openModParent(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	if err = storage.Check(root, name); err != nil {
+		return nil, err
+	}
+	return fs.ReadDir(storage.DirFS(root), name)
+}
+
 func saveModsMeta(dir string, m map[string]ModDownloadMeta) error {
 	data, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
@@ -251,7 +284,7 @@ func (s *Store) ListMods(ctx context.Context, id string) (ModListResult, error) 
 	if err != nil {
 		return ModListResult{}, err
 	}
-	entries, err := os.ReadDir(dir)
+	entries, err := readModDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return ModListResult{Type: string(t), Items: []Mod{}}, nil
@@ -280,10 +313,14 @@ func (s *Store) ListMods(ctx context.Context, id string) (ModListResult, error) 
 		}
 		byName[base] = &Mod{Name: base, File: fname, Enabled: enabled}
 	}
+	root, err := s.openExistingDataRoot(id)
+	if err != nil {
+		return ModListResult{}, err
+	}
+	defer root.Close()
 	items := make([]Mod, 0, len(byName))
 	for _, m := range byName {
-		fullPath := filepath.Join(dir, m.File)
-		if manifest, err := inspectModJar(fullPath); err == nil {
+		if manifest, err := inspectRootedModJar(root, string(t)+"/"+m.File, filepath.Join(dir, m.File)); err == nil {
 			m.ModID = manifest.ModID
 			m.Title = manifest.Title
 			m.Version = manifest.Version
@@ -385,7 +422,13 @@ func (s *Store) uploadModLocked(ctx context.Context, id, filename string, r io.R
 	if _, err = storage.Write(ctx, stageRoot, rel, r, maxDownloadBytes, 0644); err != nil {
 		return Mod{}, err
 	}
-	temp := root.Name() + "/" + stage + "/" + rel
+	// The server may be running and can reach the stage, so validate and
+	// inspect one handle opened beneath it.
+	staged, err := storage.OpenRegular(stageRoot, rel)
+	if err != nil {
+		return Mod{}, err
+	}
+	defer staged.Close()
 	hashes := map[string]string{}
 	for key, value := range dMeta.Hashes {
 		hashes[key] = value
@@ -395,11 +438,15 @@ func (s *Store) uploadModLocked(ctx context.Context, id, filename string, r io.R
 			hashes[key] = value
 		}
 	}
-	if err = validateArtifact(ctx, temp, hashes); err != nil {
+	if err = validateArtifactFile(ctx, staged, hashes); err != nil {
 		return Mod{}, err
 	}
-	manifest, err := inspectModJar(temp)
+	manifest, err := inspectModJarFile(staged, filepath.Join(s.dataPath(id), stage, rel))
 	if err != nil {
+		return Mod{}, err
+	}
+	// Close before publication renames the file.
+	if err = staged.Close(); err != nil {
 		return Mod{}, err
 	}
 	modMetadataMu.Lock()
@@ -490,8 +537,7 @@ func (s *Store) SetModEnabled(ctx context.Context, id, name string, enabled bool
 	}
 	if enabled == !strings.HasSuffix(base, ".disabled") {
 		// Nothing to change.
-		targetPath := filepath.Join(dir, base)
-		manifest, _ := inspectModJar(targetPath)
+		manifest, _ := s.inspectLiveModJar(id, filepath.Join(dir, base))
 		m := Mod{
 			Name:        modDisplayBase(base),
 			File:        base,
@@ -533,8 +579,7 @@ func (s *Store) SetModEnabled(ctx context.Context, id, name string, enabled bool
 	if err := root.Rename(oldRel, newRel); err != nil {
 		return Mod{}, err
 	}
-	targetPath := filepath.Join(dir, target)
-	manifest, _ := inspectModJar(targetPath)
+	manifest, _ := inspectRootedModJar(root, newRel, filepath.Join(dir, target))
 	m := Mod{
 		Name:             modDisplayBase(target),
 		File:             target,
@@ -596,11 +641,21 @@ func (s *Store) DeleteMod(ctx context.Context, id, name string) error {
 	return err
 }
 
+// inspectLiveModJar inspects the jar at filePath inside a server's directory.
+func (s *Store) inspectLiveModJar(id, filePath string) (ModManifest, error) {
+	root, err := s.openExistingDataRoot(id)
+	if err != nil {
+		return ModManifest{}, err
+	}
+	defer root.Close()
+	return inspectRootedModJar(root, storage.Relative(root, filePath), filePath)
+}
+
 // resolveModDirEntry finds an on-disk file whose display name matches name,
 // returning the (possibly .disabled) filename. It only matches files that would
 // be listed by ListMods.
 func resolveModDirEntry(dir, name string) (string, bool) {
-	entries, err := os.ReadDir(dir)
+	entries, err := readModDir(dir)
 	if err != nil {
 		return "", false
 	}
@@ -650,7 +705,7 @@ func (s *Store) ReplaceModFromURL(ctx context.Context, id, filename, downloadURL
 		return Mod{}, err
 	}
 	req.Header.Set("User-Agent", "mcm-panel/1.0")
-	client := *s.getProxy().Client()
+	client := s.getProxy().DownloadClient()
 	if u.Scheme == "https" && u.Host == "api.spiget.org" && spigetVersionDownloadPath.MatchString(u.Path) {
 		// Spiget hands off version-specific downloads to SpigotMC. The
 		// catalog client keeps redirects disabled for credentialed requests.
@@ -668,7 +723,7 @@ func (s *Store) ReplaceModFromURL(ctx context.Context, id, filename, downloadURL
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return Mod{}, ErrDownloadFailed
+		return Mod{}, downloadError(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -678,40 +733,63 @@ func (s *Store) ReplaceModFromURL(ctx context.Context, id, filename, downloadURL
 }
 
 // SanitizeClientMods inspects all enabled jar files in a server's mods directory
-// and renames any identified as client-only to .jar.disabled.
+// and renames any identified as client-only to .jar.disabled. A jar whose
+// .disabled name is already taken is left enabled.
 // Returns a slice of the modified filenames.
 func (s *Store) SanitizeClientMods(ctx context.Context, serverID string) ([]string, error) {
-	dataDir := s.dataPath(serverID)
-	modsDir := filepath.Join(dataDir, "mods")
-	entries, err := os.ReadDir(modsDir)
+	unlock := s.lockWorld(serverID, false)
+	defer unlock()
+	s.fileEditMu.Lock()
+	defer s.fileEditMu.Unlock()
+
+	if _, err := s.Get(ctx, serverID); err != nil {
+		return nil, err
+	}
+	root, err := s.openDataRoot(serverID)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
+		return nil, err
+	}
+	defer root.Close()
+	// The container can write here, so refuse a mods directory that is a link.
+	if err = storage.Check(root, "mods"); errors.Is(err, storage.ErrUnsafe) {
+		return nil, ErrInvalidPath
+	} else if err != nil {
+		return nil, err
+	}
+	entries, err := fs.ReadDir(storage.DirFS(root), "mods")
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
 		return nil, err
 	}
 
 	var quarantined []string
+	defer func() {
+		if len(quarantined) > 0 {
+			s.InvalidateModUpdatesCache(serverID)
+		}
+	}()
 	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
 		fname := entry.Name()
-		if !strings.HasSuffix(strings.ToLower(fname), ".jar") {
+		if !entry.Type().IsRegular() || !strings.HasSuffix(strings.ToLower(fname), ".jar") {
 			continue
 		}
-		fullPath := filepath.Join(modsDir, fname)
-		manifest, err := inspectModJar(fullPath)
-		if err == nil && manifest.IsClientOnly {
-			disabledName := fname + ".disabled"
-			disabledPath := filepath.Join(modsDir, disabledName)
-			if err := os.Rename(fullPath, disabledPath); err == nil {
-				quarantined = append(quarantined, fname)
-			}
+		rel := "mods/" + fname
+		manifest, err := inspectRootedModJar(root, rel, filepath.Join(s.dataPath(serverID), "mods", fname))
+		if err != nil || !manifest.IsClientOnly {
+			continue
 		}
-	}
-	if len(quarantined) > 0 {
-		s.InvalidateModUpdatesCache(serverID)
+		if _, err = root.Lstat(rel + ".disabled"); err == nil {
+			log.Printf("[servers] client-only mod %q of server %s stays enabled: %q already exists", fname, serverID, fname+".disabled")
+			continue
+		} else if !os.IsNotExist(err) {
+			return quarantined, err
+		}
+		if err = root.Rename(rel, rel+".disabled"); err != nil {
+			return quarantined, err
+		}
+		quarantined = append(quarantined, fname)
 	}
 	return quarantined, nil
 }

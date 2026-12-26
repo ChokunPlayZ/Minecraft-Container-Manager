@@ -976,7 +976,7 @@ func (s *Store) archiveWorld(ctx context.Context, serverID string, live bool) (a
 	}()
 	gz := gzip.NewWriter(f)
 	tw := tar.NewWriter(gz)
-	err = fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, walkErr error) error {
+	err = fs.WalkDir(storage.DirFS(root), ".", func(name string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}

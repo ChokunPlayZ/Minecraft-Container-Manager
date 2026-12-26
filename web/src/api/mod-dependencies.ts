@@ -41,6 +41,25 @@ export interface ResolvedDependency {
   fileSize?: number;
 }
 
+/** False when the catalog offered no compatible file, so the dependency cannot be installed. */
+export function isInstallableDependency(dependency: ResolvedDependency): boolean {
+  return Boolean(dependency.downloadUrl && dependency.filename);
+}
+
+/** The result message after installing a mod together with its dependencies. */
+export function describeDependencyInstall(
+  title: string,
+  installedCount: number,
+  dependencies: ResolvedDependency[],
+): string {
+  const installed = installedCount > 0
+    ? `Installed ${title} and ${installedCount} ${installedCount === 1 ? 'dependency' : 'dependencies'}`
+    : `Installed ${title}`;
+  const skipped = dependencies.filter((d) => !d.alreadyInstalled && !isInstallableDependency(d));
+  if (skipped.length === 0) return installed;
+  return `${installed}. Skipped, no compatible download: ${skipped.map((d) => d.title).join(', ')}`;
+}
+
 export interface DependencyResolutionResult {
   primaryTitle: string;
   dependencies: ResolvedDependency[];
@@ -161,7 +180,8 @@ export async function resolveModrinthDependencies(
       visitedProjects.add(project.slug.toLowerCase());
 
       // Check if project is already installed
-      const existingMod = findInstalledMod(project, installedMods, hashProjectMap);
+      // The catalog ID is what installed jars and SHA-1 lookups are recorded under.
+      const existingMod = findInstalledMod({ ...project, project_id: project.id }, installedMods, hashProjectMap);
       const isAlreadyInstalled =
         Boolean(existingMod) ||
         Boolean(installedIds?.has(project.id)) ||

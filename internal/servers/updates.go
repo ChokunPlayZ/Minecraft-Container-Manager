@@ -155,6 +155,8 @@ func serverLoadersForType(serverType string) []string {
 		return []string{"sponge"}
 	case "ketting", "mohist", "youer":
 		return []string{"forge", "neoforge", "paper", "spigot", "bukkit"}
+	case "velocity":
+		return []string{"velocity"}
 	case "waterfall", "bungeecord":
 		return []string{"bungeecord", "waterfall"}
 	case "limbo", "nanolimbo":
@@ -450,7 +452,8 @@ func (s *Store) CheckModUpdates(ctx context.Context, serverID string, force bool
 }
 
 // GetModAvailableJars fetches available jar builds from upstream for a specific installed mod.
-func (s *Store) GetModAvailableJars(ctx context.Context, serverID, modName string) ([]AvailableModJar, error) {
+// An empty targetVersion lists builds for the server's current Minecraft version.
+func (s *Store) GetModAvailableJars(ctx context.Context, serverID, modName, targetVersion string) ([]AvailableModJar, error) {
 	srv, err := s.Get(ctx, serverID)
 	if err != nil {
 		return nil, err
@@ -467,7 +470,11 @@ func (s *Store) GetModAvailableJars(ctx context.Context, serverID, modName strin
 	px := s.getProxy()
 	installed := modrinthInstalledVersions(ctx, px, []Mod{mod}, false)
 	mod = withInstalledModrinthVersion(mod, installed[mod.SHA1])
-	catalog, err := fetchModCatalog(ctx, px, mod, srv.ServerType, strings.TrimSpace(srv.Version), cfKey, false, true)
+	gameVersion := strings.TrimSpace(targetVersion)
+	if gameVersion == "" {
+		gameVersion = strings.TrimSpace(srv.Version)
+	}
+	catalog, err := fetchModCatalog(ctx, px, mod, srv.ServerType, gameVersion, cfKey, false, true)
 	if err != nil {
 		return nil, err
 	}

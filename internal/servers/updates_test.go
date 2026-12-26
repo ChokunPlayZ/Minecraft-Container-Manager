@@ -188,7 +188,7 @@ func TestGetModAvailableJars(t *testing.T) {
 	px.SetClient(mockClient)
 	st.SetProxy(px)
 
-	jars, err := st.GetModAvailableJars(ctx, serverID, "LuckPerms-Bukkit-5.4.102")
+	jars, err := st.GetModAvailableJars(ctx, serverID, "LuckPerms-Bukkit-5.4.102", "")
 	if err != nil {
 		t.Fatalf("GetModAvailableJars: %v", err)
 	}
@@ -556,6 +556,7 @@ func TestBatchUpdateModsCurrentVersion(t *testing.T) {
 	}
 
 	// 1. Successful BatchUpdateMods
+	allowLoopbackDownloads(st)
 	res, err := st.BatchUpdateMods(ctx, serverID, nil)
 	if err != nil {
 		t.Fatalf("BatchUpdateMods failed: %v", err)

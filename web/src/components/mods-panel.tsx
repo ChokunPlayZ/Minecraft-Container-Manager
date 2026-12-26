@@ -62,7 +62,7 @@ function InstalledModIcon({ name, src }: { name: string; src?: string }) {
   );
 }
 
-export function ModsPanel({ server }: { server: Server }) {
+export function ModsPanel({ server, onServerChanged }: { server: Server; onServerChanged?: () => void | Promise<void> }) {
   const can = usePermissions();
   const [activeTab, setActiveTab] = useState<'installed' | 'modpacks' | 'updates' | 'version-helper' | 'browse'>('installed');
   const [items, setItems] = useState<Mod[]>([]);
@@ -80,6 +80,7 @@ export function ModsPanel({ server }: { server: Server }) {
   const [pickerMod, setPickerMod] = useState<{ mod: Mod; updateInfo?: ModUpdateInfo } | null>(null);
   const [detailsModName, setDetailsModName] = useState<string | null>(null);
   const { confirm, dialog } = useModal();
+  const uploadInput = useRef<HTMLInputElement>(null);
 
   const catalogItems = useMemo(
     () => items.map((mod) => resolveInstalledModMetadata(mod, updates[mod.name])),
@@ -158,7 +159,7 @@ export function ModsPanel({ server }: { server: Server }) {
       if (unsupported) {
         setItems([]);
         setError(null);
-        return;
+        return [];
       }
       try {
         const res = await api.mods(server.id);
@@ -169,6 +170,7 @@ export function ModsPanel({ server }: { server: Server }) {
         if (andCheckUpdates) {
           void checkForUpdates(loadedItems);
         }
+        return loadedItems;
       } catch (err) {
         setError(err instanceof ApiError ? err.detail : 'Failed to load mods');
       }
@@ -712,20 +714,27 @@ export function ModsPanel({ server }: { server: Server }) {
                     Choose a .jar file to upload to the {type} folder.
                   </p>
                 </div>
-                <label className="cursor-pointer shrink-0">
-                  <span className="inline-flex items-center gap-1.5 rounded-md bg-secondary px-3 py-1.5 text-xs font-medium text-secondary-foreground  hover:bg-secondary/80 transition-colors">
-                    Choose file
-                  </span>
-                  <input
-                    type="file"
-                    accept=".jar"
-                    className="hidden"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) void upload(f);
-                    }}
-                  />
-                </label>
+                <button
+                  type="button"
+                  onClick={() => uploadInput.current?.click()}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-secondary px-3 py-1.5 text-xs font-medium text-secondary-foreground hover:bg-secondary/80 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+                >
+                  Choose file
+                </button>
+                <input
+                  ref={uploadInput}
+                  type="file"
+                  accept=".jar"
+                  className="sr-only"
+                  tabIndex={-1}
+                  aria-label="Upload a JAR"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void upload(f);
+                    // Allow choosing the same file again after an error.
+                    e.target.value = '';
+                  }}
+                />
               </div>
 
               {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
@@ -1148,9 +1157,8 @@ export function ModsPanel({ server }: { server: Server }) {
           <VersionUpdateHelper
             server={server}
             installedMods={items}
-            onRefreshInstalled={() => {
-              void load(true);
-            }}
+            onRefreshInstalled={() => load(true)}
+            onServerChanged={onServerChanged}
           />
         )}
 

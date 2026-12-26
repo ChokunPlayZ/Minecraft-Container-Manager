@@ -104,6 +104,13 @@ func OpenRegular(root *os.Root, name string) (*os.File, error) {
 	if err := Check(root, name); err != nil {
 		return nil, err
 	}
+	return OpenListedRegular(root, name)
+}
+
+// OpenListedRegular opens a name found by listing root. Unlike OpenRegular it
+// accepts names Clean rejects, such as ones containing a backslash. It never
+// leaves the root, follows a final link or blocks.
+func OpenListedRegular(root *os.Root, name string) (*os.File, error) {
 	f, err := openNonblocking(root, name)
 	if err != nil {
 		return nil, err
@@ -208,3 +215,11 @@ func OpenContainedRegular(root *os.Root, name string) (*os.File, error) {
 	}
 	return f, nil
 }
+
+// DirFS lists a directory tree through root, for fs.WalkDir and fs.ReadDir.
+// Unlike root.FS, a directory swapped for a FIFO fails instead of blocking.
+func DirFS(root *os.Root) fs.FS { return dirFS{root} }
+
+type dirFS struct{ root *os.Root }
+
+func (f dirFS) Open(name string) (fs.File, error) { return openNonblockingLinks(f.root, name) }

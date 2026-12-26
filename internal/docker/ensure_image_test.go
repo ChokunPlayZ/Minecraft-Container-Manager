@@ -308,3 +308,17 @@ func containsStr(xs []string, s string) bool {
 	}
 	return false
 }
+
+func TestImageFilterUsesTheNameEachRuntimeListsImagesBy(t *testing.T) {
+	for _, test := range []struct{ runtime, image, want string }{
+		{"docker", "docker.io/library/eclipse-temurin:21-jre-alpine", "eclipse-temurin:21-jre-alpine"},
+		{"docker", "docker.io/itzg/minecraft-server:latest", "itzg/minecraft-server:latest"},
+		{"docker", "eclipse-temurin:21-jre-alpine", "eclipse-temurin:21-jre-alpine"},
+		{"docker", "ghcr.io/example/java:21", "ghcr.io/example/java:21"},
+		{"podman", "docker.io/library/eclipse-temurin:21-jre-alpine", "docker.io/library/eclipse-temurin:21-jre-alpine"},
+	} {
+		if got := (&Manager{runtime: test.runtime}).imageFilter(test.image); got != test.want {
+			t.Errorf("%s %s: got %s, want %s", test.runtime, test.image, got, test.want)
+		}
+	}
+}

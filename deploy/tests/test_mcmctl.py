@@ -33,12 +33,15 @@ if name == 'uname': print('Linux')
 elif name == 'id': print('tester' if '-un' in args else '1000')
 elif name == 'flock': pass
 elif name == 'loginctl': print('yes')
+elif name == 'ip': print('1.1.1.1 via 192.0.2.1 dev eth0 src 192.0.2.10 uid 1000')
 elif name in ('podman', 'docker'):
-    if args[0] == 'build':
+    if args[0] == '--version': print('podman version ' + os.environ.get('MCM_TEST_PODMAN_VERSION', '4.3.1'))
+    elif args[0] == 'build':
         if os.environ.get('MCM_TEST_BUILD_FAIL'): sys.exit(1)
         (root / 'built-version').write_text(os.environ.get('MCM_TEST_VERSION', 'one'))
         commit = next((arg.split('=', 1)[1] for arg in args if arg.startswith('MCM_BUILD_COMMIT=')), 'unknown')
         (root / 'built-commit').write_text(os.environ.get('MCM_TEST_BUILD_COMMIT', commit))
+    elif args[0] == 'info': print(os.environ.get('MCM_TEST_DOCKER_INFO', ''))
     elif args[0] == 'create': print('build-container')
     elif args[0] == 'inspect' and os.environ.get('MCM_TEST_PANEL_CONTAINER'): print('true')
     elif args[0] == 'cp':
@@ -51,6 +54,8 @@ elif name == 'systemctl':
     cmd = args[1]
     active = root / 'active'
     if cmd == 'is-active': sys.exit(0 if active.exists() else 3)
+    # Real systemd refuses this for a unit it has not loaded, as on a new machine.
+    if cmd == 'reset-failed': sys.exit(1)
     if cmd == 'stop' or (cmd == 'disable' and '--now' in args): active.unlink(missing_ok=True)
     if cmd in ('start', 'restart'):
         binary = pathlib.Path(os.environ['MCM_BIN_DIR']) / 'mcm'
@@ -106,12 +111,17 @@ class ManagerTests(unittest.TestCase):
         shutil.copy(ROOT / 'go.mod', self.source / 'go.mod')
         self.stubbin = self.root / 'stubs'
         self.stubbin.mkdir()
-        for name in ('uname', 'id', 'flock', 'loginctl', 'podman', 'docker', 'systemctl', 'curl', 'git', 'sleep', 'journalctl'):
+        for name in ('uname', 'id', 'flock', 'loginctl', 'podman', 'docker', 'systemctl', 'curl', 'git', 'sleep', 'journalctl', 'ip', 'pasta'):
             path = self.stubbin / name
             path.write_text(STUB.replace('#!/usr/bin/env python3', '#!' + shutil.which('python3')))
             path.chmod(0o755)
+        # The installer edits shell startup files, so keep the real home out of reach.
+        self.home = self.root / 'home'
+        self.home.mkdir()
         self.env = {
             **os.environ,
+            'HOME': str(self.home),
+            'SHELL': '/bin/bash',
             'PATH': str(self.stubbin) + os.pathsep + os.environ['PATH'],
             'MCM_TEST_ROOT': str(self.root),
             'MCM_BIN_DIR': str(self.root / 'bin'),
@@ -154,12 +164,12 @@ class ManagerTests(unittest.TestCase):
     def clear_calls(self):
         (self.root / 'calls').write_text('')
 
-    def wizard_answers(self, *, runtime='', endpoint='', data='', database='', backups='',
+    def wizard_answers(self, *, runtime='', endpoint='', panel='', data='', database='', backups='',
                        address='', ports='', timezone='', rpid='', origins='', name='',
                        tls_mode='', tls_files=(), redirect='', cpu='', memory='', image='',
                        s3=False, s3_values=(), curseforge='', security=False, security_values=(),
                        review='save', restart=None):
-        answers = [runtime, endpoint, data, database, backups, address, ports, timezone,
+        answers = [runtime, endpoint, panel, data, database, backups, address, ports, timezone,
                    rpid, origins, name, tls_mode, *tls_files]
         if tls_mode not in ('proxy', 'http'):
             answers.append(redirect)
@@ -235,7 +245,7 @@ class ManagerTests(unittest.TestCase):
         self.assertIn('MCM_DEFAULT_MEMORY_MB=8192\n', self.config.read_text())
 
     def test_guided_new_install_can_revisit_and_change_engine_with_socket_default(self):
-        answers = self.wizard_answers(review='1') + 'docker\n\nsave\n'
+        answers = self.wizard_answers(review='1') + 'docker\n\n\nsave\n'
         self.run_manager('install', '--interactive', input_text=answers)
         config = self.config.read_text()
         self.assertIn('MCM_CONTAINER_RUNTIME=docker\n', config)
@@ -357,6 +367,81 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual((backup / 'mcm.env').read_bytes(), original)
         self.assertEqual((backup / 'database').read_text(), 'previous database')
 
+    def test_failed_unattended_reinstall_leaves_settings_and_panel_untouched(self):
+        self.run_manager('install')
+        original = self.config.read_bytes()
+        unit = self.unit.read_bytes()
+        changes = ('--panel', 'container', '--port', '9090', '--data-dir', str(self.root / 'new data'))
+        for failure in ({'MCM_TEST_BUILD_FAIL': '1'}, {'MCM_TEST_COPY_FAIL': '1'}):
+            with self.subTest(failure=failure):
+                self.clear_calls()
+                result = self.run_manager('install', '--non-interactive', *changes, ok=False, **failure)
+                self.assertEqual(self.config.read_bytes(), original)
+                self.assertEqual(self.unit.read_bytes(), unit)
+                self.assertFalse(list(self.config.parent.glob('.setup.*')))
+                self.assertNotIn(['systemctl', '--user', 'stop', 'mcm.service'], self.calls())
+                self.assertTrue((self.root / 'active').exists())
+                self.assertNotIn('No settings were saved', result.stdout + result.stderr)
+
+    def test_failure_after_stopping_the_panel_restarts_it_with_old_settings(self):
+        self.run_manager('install')
+        original = self.config.read_bytes()
+        cp = self.stubbin / 'cp'
+        for name, target in (('snapshot', '*/backups/update-*/mcm.env'), ('publish', '*/backups/config-*/mcm.env')):
+            with self.subTest(failure=name):
+                cp.write_text('#!/bin/sh\nfor last; do :; done\ncase "$last" in ' + target +
+                              ') exit 1 ;; esac\nexec "' + shutil.which('cp') + '" "$@"\n')
+                cp.chmod(0o755)
+                self.clear_calls()
+                self.run_manager('install', '--port', '9090', ok=False)
+                self.assertEqual(self.config.read_bytes(), original)
+                self.assertIn(['systemctl', '--user', 'stop', 'mcm.service'], self.calls())
+                self.assertTrue((self.root / 'active').exists())
+                self.assertFalse(list(self.config.parent.glob('.setup.*')))
+
+    def test_unattended_reinstall_snapshot_and_rollback_restore_previous_set(self):
+        self.run_manager('install')
+        original = self.config.read_bytes()
+        unit = self.unit.read_bytes()
+        database = self.root / 'data/mcm/mcm.db'
+        database.write_text('previous database')
+        new_data = self.root / 'new data'
+        new_data.mkdir()
+        (new_data / 'mcm.db').write_text('other database')
+        result = self.run_manager('install', '--non-interactive', '--panel', 'container',
+                                  '--port', '9090', '--data-dir', str(new_data))
+        self.assertNotIn('.setup.', result.stdout + result.stderr + self.unit.read_text())
+        self.assertIn('EnvironmentFile=' + str(self.config) + '\n', self.unit.read_text())
+        self.assertIn('MCM_ADDR=:9090\n', self.config.read_text())
+        self.assertFalse(list(self.config.parent.glob('.setup.*')))
+        backup = Path((self.config.parent / 'last-backup').read_text().strip())
+        self.assertEqual((backup / 'mcm.env').read_bytes(), original)
+        self.assertEqual((backup / 'database').read_text(), 'previous database')
+        self.assertEqual((backup / 'database-path').read_text().strip(), str(database))
+        database.write_text('changed since the backup')
+        self.run_manager('rollback')
+        self.assertEqual(self.config.read_bytes(), original)
+        self.assertEqual(self.unit.read_bytes(), unit)
+        self.assertEqual(database.read_text(), 'previous database')
+        self.assertEqual((new_data / 'mcm.db').read_text(), 'other database')
+
+    def test_unchanged_unattended_reinstall_keeps_settings_without_a_backup(self):
+        data = str(self.root / 'worlds')
+        flags = ('--runtime', 'podman', '--panel', 'host', '--port', '9090', '--data-dir', data)
+        self.run_manager('install', *flags)
+        self.config.write_text(self.config.read_text() + 'CUSTOM_SETTING=keep-me\n')
+        original = self.config.read_bytes()
+        result = self.run_manager('install', '--non-interactive', *flags)
+        self.assertEqual(self.config.read_bytes(), original)
+        self.assertNotIn('Previous settings saved', result.stdout)
+        self.assertFalse(list((self.config.parent / 'backups').glob('config-*')))
+
+    def test_failed_fresh_unattended_install_saves_no_settings(self):
+        result = self.run_manager('install', '--non-interactive', ok=False, MCM_TEST_BUILD_FAIL='1')
+        self.assertFalse(self.config.exists())
+        self.assertFalse(list(self.config.parent.glob('.setup.*')))
+        self.assertNotIn('.setup.', result.stdout + result.stderr)
+
     def test_guided_reinstall_refuses_engine_switch(self):
         self.run_manager('install', '--runtime', 'docker')
         result = self.run_manager('install', '--interactive', input_text=self.wizard_answers(runtime='podman\ndocker'))
@@ -420,7 +505,177 @@ class ManagerTests(unittest.TestCase):
 
     def test_interactive_mode_flags_cannot_conflict(self):
         self.run_manager('install', '--interactive', '--non-interactive', ok=False)
+        self.run_manager('install', '--quick', '--non-interactive', ok=False)
         self.assertFalse(self.config.exists())
+
+    def test_quick_install_asks_only_the_essentials(self):
+        data = self.root / 'worlds'
+        result = self.run_manager('install', '--quick', '--port', '9090', input_text='\n\n\n' + str(data) + '\n\n')
+        config = self.config.read_text()
+        for entry in ('MCM_CONTAINER_RUNTIME=podman', 'MCM_ADDR=:9090', 'MCM_DATA_DIR=' + str(data)):
+            self.assertIn(entry + '\n', config)
+        self.assertRegex(config, r'(?m)^TZ=\S+$')
+        # Podman 4.3 cannot run pasta, so the question must not appear.
+        self.assertNotIn('MCM_PODMAN_PASTA', config)
+        self.assertNotIn('Step 1/7', result.stdout)
+        self.assertIn('Open https://192.0.2.10:9090', result.stdout)
+        self.assertEqual(self.run_manager('url').stdout, 'https://192.0.2.10:9090\n')
+        self.assertTrue((self.root / 'active').exists())
+
+    def test_quick_install_offers_real_player_ips_when_podman_supports_them(self):
+        for answer, saved in (('', 'true'), ('no', 'false')):
+            with self.subTest(answer=answer):
+                self.config.unlink(missing_ok=True)
+                self.run_manager('install', '--quick', '--port', '9090', MCM_TEST_PODMAN_VERSION='4.9.3',
+                                 input_text='\n\n\n\n' + answer + '\n\n')
+                self.assertIn(f'MCM_PODMAN_PASTA={saved}\n', self.config.read_text())
+
+    def test_quick_install_reprompts_and_can_open_the_full_wizard(self):
+        result = self.run_manager('install', '--quick', '--port', '9090',
+                                  input_text='\n\n80\n9443\n\nmore\n' + self.wizard_answers(cpu='2'))
+        self.assertIn('Use a port between 1024 and 65535.', result.stdout)
+        self.assertIn('Step 7/7', result.stdout)
+        self.assertIn('MCM_ADDR=:9443\n', self.config.read_text())
+        self.assertIn('MCM_DEFAULT_CPU_LIMIT=2\n', self.config.read_text())
+
+    def test_quick_install_asks_for_the_engine_and_where_the_panel_runs(self):
+        result = self.run_manager('install', '--quick', '--port', '9090',
+                                  input_text='lxc\ndocker\nvm\ncontainer\n\n\n\n')
+        self.assertIn('Choose podman or docker.', result.stdout)
+        self.assertIn('Choose host or container.', result.stdout)
+        self.assertRegex(result.stdout, r'Panel runs: +in a container')
+        for entry in ('MCM_CONTAINER_RUNTIME=docker', 'MCM_PANEL_MODE=container',
+                      'MCM_CONTAINER_HOST=unix:///var/run/docker.sock'):
+            self.assertIn(entry + '\n', self.config.read_text())
+
+    def test_quick_install_skips_choices_made_by_flags(self):
+        result = self.run_manager('install', '--quick', '--runtime', 'docker', '--panel', 'container',
+                                  '--port', '9090', input_text='\n\n\n')
+        self.assertNotIn('Container engine (podman/docker)', result.stdout)
+        self.assertNotIn('Where the panel runs', result.stdout)
+        self.assertIn('MCM_PANEL_MODE=container\n', self.config.read_text())
+
+    def run_panel(self, **env):
+        """Start the panel as the container-mode service does; return the engine's arguments."""
+        self.clear_calls()
+        self.run_manager('run-panel', script=Path(self.env['MCM_BIN_DIR']) / 'mcmctl', **env)
+        engine_calls = [call for call in self.calls() if call[0] in ('podman', 'docker')]
+        self.assertEqual(engine_calls[0][1:], ['rm', '--force', 'mcm-panel'])
+        self.assertEqual(engine_calls[1][1], 'run')
+        return engine_calls[1]
+
+    def test_container_panel_keeps_host_paths_user_and_network(self):
+        backups = self.root / 'backup disk'
+        self.run_manager('install', '--panel', 'container', '--backup-dir', str(backups))
+        data = str(self.root / 'data/mcm')
+        run = self.run_panel()
+        self.assertEqual(run[0], 'podman')
+        self.assertEqual(run[-2:], ['docker.io/library/alpine:3.20', '/usr/local/bin/mcm'])
+        volumes = [run[i + 1] for i, arg in enumerate(run) if arg == '--volume']
+        endpoint = self.socket_dir.name + '/podman/podman.sock'
+        self.assertEqual(volumes, [f'{self.binary}:/usr/local/bin/mcm:ro', '/etc/localtime:/etc/localtime:ro',
+                                   f'{data}:{data}', f'{backups}:{backups}', f'{endpoint}:{endpoint}'])
+        for option in (['--network', 'host'], ['--userns', 'keep-id'], ['--name', 'mcm-panel']):
+            self.assertEqual(run[run.index(option[0]) + 1], option[1])
+
+    def test_container_panel_mounts_each_path_once_and_never_exposes_secrets(self):
+        self.run_manager('install', '--runtime', 'docker', '--panel', 'container')
+        data = self.root / 'data/mcm'
+        certificate, key = self.root / 'cert.pem', self.root / 'key.pem'
+        certificate.touch(); key.touch()
+        with self.config.open('a') as config:
+            config.write(f'MCM_DB_PATH={data}/mcm.db\nMCM_TLS_CERT={certificate}\nMCM_TLS_KEY={key}\n'
+                         'MCM_S3_SECRET_KEY=private-secret\n# comment=ignored\n')
+        run = self.run_panel()
+        self.assertEqual(run[0], 'docker')
+        self.assertEqual(run.count(f'{data}:{data}'), 1)
+        self.assertIn(f'{certificate}:{certificate}:ro', run)
+        self.assertIn(f'{key}:{key}:ro', run)
+        self.assertEqual(run[run.index('--user') + 1], '1000:1000')
+        self.assertIn('MCM_S3_SECRET_KEY', run)
+        self.assertNotIn('private-secret', ' '.join(run))
+        self.assertNotIn('comment', ' '.join(run))
+
+    def test_container_mode_unit_and_switching_back(self):
+        self.run_manager('install', '--panel', 'container')
+        unit = self.unit.read_text()
+        self.assertIn(f'ExecStart="{self.env["MCM_BIN_DIR"]}/mcmctl" run-panel\n', unit)
+        self.assertIn(f'ExecStopPost=-"{self.env["MCM_BIN_DIR"]}/mcmctl" remove-panel\n', unit)
+        self.verify_with_systemd()
+        self.run_manager('install')  # A reinstall keeps the choice.
+        self.assertIn('run-panel', self.unit.read_text())
+        self.run_manager('config', '--interactive', input_text=self.wizard_answers(panel='host', restart='no'))
+        self.assertIn(f'ExecStart="{self.binary}"\n', self.unit.read_text())
+        self.assertNotIn('mcmctl"', self.unit.read_text())
+        self.run_manager('config', '--interactive', input_text=self.wizard_answers(panel='container', restart='yes'))
+        self.assertIn('run-panel', self.unit.read_text())
+
+    def test_container_mode_failed_update_restores_the_previous_version(self):
+        self.run_manager('install', '--panel', 'container')
+        unit = self.unit.read_text()
+        self.run_manager('update', '--local', ok=False, MCM_TEST_VERSION='two', MCM_TEST_UNREADY_VERSION='version: two')
+        self.assertIn('version: one', self.binary.read_text())
+        self.assertEqual(self.unit.read_text(), unit)
+
+    def test_container_mode_rejects_setups_that_cannot_work_before_building(self):
+        for args, env, message in (
+            (['--runtime', 'docker'], {'MCM_TEST_DOCKER_INFO': 'Ubuntu [name=rootless]'}, 'Rootless Docker'),
+            (['--runtime', 'docker'], {'MCM_TEST_DOCKER_INFO': 'Docker Desktop []'}, 'Docker Desktop'),
+            (['--runtime', 'docker', '--data-dir', str(self.root / 'a:b')], {}, 'colon'),
+        ):
+            with self.subTest(message=message):
+                self.config.unlink(missing_ok=True)
+                result = self.run_manager('install', '--panel', 'container', *args, ok=False, **env)
+                self.assertIn(message, result.stderr)
+                self.assertFalse(self.binary.exists())
+        self.assertFalse(any(call[1] == 'build' for call in self.calls() if call[0] == 'docker'))
+        self.run_manager('install', '--panel', 'vm', ok=False)
+
+    def test_url_follows_the_configured_address(self):
+        self.run_manager('url', ok=False)
+        self.config.parent.mkdir(parents=True, exist_ok=True)
+        self.config.write_text('MCM_ADDR=127.0.0.1:9000\nMCM_HTTP_ONLY=true\n')
+        self.assertEqual(self.run_manager('url').stdout, 'http://127.0.0.1:9000\n')
+
+    def test_quick_install_cancel_saves_nothing(self):
+        self.run_manager('install', '--quick', '--port', '9090', input_text='\n\n\n\ncancel\n')
+        self.assertFalse(self.config.exists())
+        self.assertFalse(self.binary.exists())
+
+    def test_quick_install_suggests_a_free_port(self):
+        with socket.socket() as busy:
+            busy.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                busy.bind(('127.0.0.1', 8080))
+                busy.listen()
+            except OSError:
+                pass  # Something else already holds the port, which tests the same thing.
+            self.run_manager('install', '--quick', input_text='\n\n\n\n\n')
+        self.assertRegex(self.config.read_text(), r'(?m)^MCM_ADDR=:80(8[1-9]|9\d)$')
+
+    def test_install_adds_command_to_path_once(self):
+        for _ in range(2):
+            self.run_manager('install')
+        for name in ('.profile', '.bashrc'):
+            self.assertEqual((self.home / name).read_text().count('# Added by mcmctl'), 1, name)
+        result = subprocess.run(['bash', '-c', 'set -u; . "$HOME/.bashrc"; . "$HOME/.profile"; printf %s "$PATH"'],
+                                env=self.env, text=True, capture_output=True)
+        self.assertEqual(result.stdout, self.env['MCM_BIN_DIR'] + ':' + self.env['PATH'], result.stderr)
+
+    def test_install_updates_the_file_each_shell_reads(self):
+        (self.home / '.bash_profile').write_text('# existing\n')
+        self.run_manager('install')
+        self.assertTrue((self.home / '.bash_profile').read_text().startswith('# existing\n'))
+        self.assertIn('# Added by mcmctl', (self.home / '.bash_profile').read_text())
+        self.assertFalse((self.home / '.profile').exists())
+        self.run_manager('install', SHELL='/usr/bin/zsh', ZDOTDIR='')
+        self.assertIn('# Added by mcmctl', (self.home / '.zshrc').read_text())
+        self.run_manager('install', SHELL='/usr/bin/fish')
+        self.assertIn('set -gx PATH', (Path(self.env['XDG_CONFIG_HOME']) / 'fish/conf.d/mcm.fish').read_text())
+
+    def test_install_leaves_shell_files_alone_when_command_is_reachable(self):
+        self.run_manager('install', PATH=self.env['PATH'] + os.pathsep + self.env['MCM_BIN_DIR'])
+        self.assertEqual(list(self.home.iterdir()), [])
 
     def git(self, directory, *args):
         result = subprocess.run(
@@ -492,7 +747,7 @@ class ManagerTests(unittest.TestCase):
         self.assertIn('ExecStart="' + str(self.binary) + '"', self.unit.read_text())
         self.assertIn('EnvironmentFile=' + str(self.config) + '\n', self.unit.read_text())
         self.assertIn('Environment="XDG_CONFIG_HOME=' + self.env['XDG_CONFIG_HOME'] + '"', self.unit.read_text())
-        self.assertIn('WorkingDirectory=' + str(Path.home()) + '\n', self.unit.read_text())
+        self.assertIn('WorkingDirectory=' + str(self.home) + '\n', self.unit.read_text())
         builds = [call for call in self.calls() if call[:2] == ['podman', 'build']]
         self.assertEqual(len(builds), 1)
         self.assertIn('--target', builds[0])
@@ -699,6 +954,7 @@ class ManagerTests(unittest.TestCase):
                 self.assertIn('Cannot write the SQLite database at ' + str(database), result.stderr)
                 self.assertIn('leave MCM_DB_PATH empty', result.stderr)
                 self.assertIn(str(self.config), result.stderr)
+                self.assertNotIn('.setup.', result.stderr)
                 self.assertFalse(any(call[:2] == ['podman', 'build'] for call in self.calls()))
                 self.assertNotIn(['systemctl', '--user', 'start', 'mcm.service'], self.calls())
                 self.assertEqual(database.read_text(), 'existing database')

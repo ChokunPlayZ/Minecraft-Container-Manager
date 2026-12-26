@@ -1,7 +1,7 @@
 import { canSwitchModChannel, modChannelLabel, normalizeModChannel } from '../api/mod-channels';
 import { ModChannelBadge, ModChannelFilter } from './mod-channel-filter';
 import { DialogBackdrop } from './ui/dialog-backdrop';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
@@ -34,6 +34,8 @@ export interface ModJarPickerDialogProps {
   server: Server;
   mod: Mod;
   updateInfo?: ModUpdateInfo;
+  /** Minecraft version to list builds for; defaults to the server's version. */
+  targetVersion?: string;
   onClose: () => void;
   onUpdated: (newMod: Mod) => void;
 }
@@ -43,9 +45,11 @@ export function ModJarPickerDialog({
   server,
   mod,
   updateInfo,
+  targetVersion,
   onClose,
   onUpdated,
 }: ModJarPickerDialogProps) {
+  const listedVersion = targetVersion || server.version;
   const [activeTab, setActiveTab] = useState<'catalog' | 'upload'>('catalog');
   const [jars, setJars] = useState<AvailableModJar[]>([]);
   const [loading, setLoading] = useState(false);
@@ -56,6 +60,8 @@ export function ModJarPickerDialog({
   const [isUpdating, setIsUpdating] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [deleteOldJar, setDeleteOldJar] = useState(true);
+  const [installedReleaseType, setInstalledReleaseType] = useState<string>();
+  const uploadInput = useRef<HTMLInputElement>(null);
 
   // Load available jar versions whenever dialog opens or mod changes
   useEffect(() => {
@@ -75,9 +81,22 @@ export function ModJarPickerDialog({
 
     setLoading(true);
     setError(null);
+    setInstalledReleaseType(undefined);
 
-    api
-      .getModAvailableVersions(server.id, mod.name)
+    const listedServer = { ...server, version: listedVersion };
+    // The installed jar is usually absent from another version's builds, so an
+    // unrecorded release channel has to come from the current version's list.
+    const installedChannelLookup = !mod.release_type && listedVersion !== server.version
+      ? api
+          .getModAvailableVersions(server.id, mod.name)
+          .then((current) => {
+            if (isMounted) setInstalledReleaseType(current?.find((j) => j.is_current)?.release_type);
+          })
+          .catch(() => {})
+      : undefined;
+
+    const listing = api
+      .getModAvailableVersions(server.id, mod.name, targetVersion)
       .then((serverJars) => {
         if (!isMounted) return;
         if (
@@ -108,14 +127,14 @@ export function ModJarPickerDialog({
           return;
         }
         // Fallback to client-side catalog fetch
-        return fetchModAvailableJars(mod, updateInfo, server, controller.signal).then((res) => {
+        return fetchModAvailableJars(mod, updateInfo, listedServer, controller.signal).then((res) => {
           if (!isMounted) return;
           setJars(res);
           setActiveTab(res.length === 0 ? 'upload' : 'catalog');
         });
       })
       .catch(() => {
-        return fetchModAvailableJars(mod, updateInfo, server, controller.signal)
+        return fetchModAvailableJars(mod, updateInfo, listedServer, controller.signal)
           .then((res) => {
             if (!isMounted) return;
             setJars(res);
@@ -125,10 +144,11 @@ export function ModJarPickerDialog({
             if (!isMounted) return;
             setError(err instanceof Error ? err.message : 'Failed to fetch jar versions');
           });
-      })
-      .finally(() => {
-        if (isMounted) setLoading(false);
       });
+
+    void Promise.all([listing, installedChannelLookup]).finally(() => {
+      if (isMounted) setLoading(false);
+    });
 
     return () => {
       isMounted = false;
@@ -139,6 +159,7 @@ export function ModJarPickerDialog({
     server.id,
     server.server_type,
     server.version,
+    targetVersion,
     mod?.name,
     mod?.file,
     mod?.sha1,
@@ -163,6 +184,7 @@ export function ModJarPickerDialog({
   if (!isOpen) return null;
 
   const currentChannel = normalizeModChannel(mod.release_type || jars.find((jar) => jar.isCurrent)?.releaseType
+    || installedReleaseType
     || (mod.provider === 'spiget' ? undefined : 'release'));
   const visibleChannel = channelFilter ?? currentChannel;
   const viewingChannelSwitch = activeTab === 'catalog' && canSwitchModChannel(currentChannel, visibleChannel);
@@ -286,7 +308,9 @@ export function ModJarPickerDialog({
                 )}
               </div>
               <p className="mt-1 text-xs text-muted-foreground">
-                Pick a newer jar build from online releases or upload a replacement jar file.
+                {targetVersion
+                  ? `Pick a jar build for Minecraft ${targetVersion} or upload a replacement jar file.`
+                  : 'Pick a newer jar build from online releases or upload a replacement jar file.'}
               </p>
             </div>
           </div>
@@ -379,14 +403,14 @@ export function ModJarPickerDialog({
               {loading ? (
                 <div className="flex flex-col items-center justify-center py-12 text-muted-foreground text-xs gap-3">
                   <Loader2 className="h-6 w-6 animate-spin text-primary" />
-                  <span>Loading available releases for {server.server_type} {server.version ? `(MC ${server.version})` : ''}...</span>
+                  <span>Loading available releases for {server.server_type} {listedVersion ? `(MC ${listedVersion})` : ''}...</span>
                 </div>
               ) : jars.length === 0 ? (
                 <div className="rounded-xl border border-dashed py-10 px-4 text-center">
                   <FolderArchive className="mx-auto h-8 w-8 text-muted-foreground/60" />
                   <p className="mt-2 text-sm font-medium text-foreground">No online releases found</p>
                   <p className="mt-1 text-xs text-muted-foreground max-w-sm mx-auto">
-                    Could not find compatible online builds for this server software. You can upload a new jar file directly using the Upload tab.
+                    Could not find compatible online builds for this server software{targetVersion ? ` and Minecraft ${targetVersion}` : ''}. You can upload a new jar file directly using the Upload tab.
                   </p>
                   <Button
                     size="sm"
@@ -529,21 +553,29 @@ export function ModJarPickerDialog({
                     Select a .jar file from your computer to replace <span className="font-mono text-foreground font-medium">{mod.file}</span>.
                   </p>
                 </div>
-                <label className="cursor-pointer shrink-0">
-                  <span className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground  hover:bg-primary/90 transition-colors">
-                    Choose .jar File
-                  </span>
-                  <input
-                    type="file"
-                    accept=".jar"
-                    disabled={isUpdating}
-                    className="hidden"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) void handleUploadJar(f);
-                    }}
-                  />
-                </label>
+                <button
+                  type="button"
+                  disabled={isUpdating}
+                  onClick={() => uploadInput.current?.click()}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary/90 transition-colors disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+                >
+                  Choose .jar File
+                </button>
+                <input
+                  ref={uploadInput}
+                  type="file"
+                  accept=".jar"
+                  disabled={isUpdating}
+                  className="sr-only"
+                  tabIndex={-1}
+                  aria-label="Upload replacement .jar"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void handleUploadJar(f);
+                    // Allow choosing the same file again after an error.
+                    e.target.value = '';
+                  }}
+                />
               </div>
 
               {uploadProgress !== null && (

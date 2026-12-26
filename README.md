@@ -4,27 +4,111 @@ MCM is a modern, high-performance, self-hosted Minecraft server management panel
 
 Each Minecraft server container runs with MCM's custom native lifecycle entrypoint script (`DefaultEntryScript`), providing interactive console FIFO pipes, graceful shutdown traps (`SIGTERM`/`SIGINT`), headless Java configuration, and automated installer execution for Forge and NeoForge. MCM supports both direct host-port publication (for zero-proxy overhead, raw performance, and UDP/TCP support) and private container networking (`mcm-network`) with optional host ports for seamless multi-server proxy setups (e.g., Velocity or BungeeCord).
 
+![The MCM server list, with one running Minecraft server](docs/images/dashboard.png)
+
 ## Install, manage, and update (Linux)
 
-Use the included `mcmctl` command on a Linux host with systemd. Run it as your
-normal user. Its guided installer walks through configuration, builds the
-complete panel with Podman or Docker, installs a user service, and starts the app.
-Go, Node.js, and pnpm are supplied by the build image.
-
-On Debian/Ubuntu, install the host dependencies:
+Run this on a Linux machine, as your normal user or as root. Nothing needs to
+be installed first:
 
 ```sh
-sudo apt update
-sudo apt install -y podman uidmap slirp4netns fuse-overlayfs git curl util-linux
+curl -fsSL https://raw.githubusercontent.com/ChokunPlayZ/Minecraft-Container-Manager/main/install.sh | bash
 ```
 
-On Fedora:
+No `curl` yet? Use `wget -qO- URL | bash` with the same address. You need a 64-bit
+x86 or ARM machine with systemd, about 2 GiB of memory, and 6 GiB of free disk
+space. Tested on Ubuntu 24.04, Debian 12, and Fedora.
+
+### 1. Answer a few questions
+
+The installer first asks two things:
+
+- **Podman or Docker** for running your Minecraft servers. Podman is suggested because
+  it needs no administrator rights. Either one is installed if it is missing.
+- **Where the panel runs**: directly on the machine, or in a container. See
+  [which to choose](#run-the-panel-directly-or-in-a-container).
+
+It then lists what it will change and waits for your approval. Last, it asks for the
+panel port, where to keep your worlds, and, with Podman, whether to show real player
+IPs. Press Enter to accept each suggestion.
+
+![The installer listing its plan, preparing the machine, and asking the quick setup questions](docs/images/install-setup.png)
+
+Building takes several minutes. When it finishes, it shows the address to open:
+
+![The finished installer showing the panel address and everyday commands](docs/images/install-done.png)
+
+### 2. Create your administrator account
+
+Open the printed address. Your browser warns about the certificate the first time,
+because MCM made it itself; continue past the warning, or
+[trust the certificate](#https-certificates).
+
+![The page that creates the first administrator account](docs/images/onboarding.png)
+
+### 3. Create a server
+
+Choose **Create server**, pick a type and version, then start it.
+
+![The Create server dialog](docs/images/create-server.png)
+
+To let other people connect, allow the panel port (8080) and the Minecraft ports
+(25565-25665) through your hosting provider's firewall or your router. The
+installer offers to open them in `ufw` or `firewalld` on the machine itself.
+
+### What the installer does
+
+- Installs Podman or Docker, Git, and the other packages it needs.
+- With Docker, starts it at boot and adds your user to the `docker` group. Members of
+  that group can control the whole machine, like an administrator.
+- Runs MCM as your user. If you are logged in as root, it creates an account named
+  `mcm`, because the panel never runs as root.
+- With Podman, prepares that user for rootless containers.
+- Starts MCM at boot.
+- Downloads the source to `~/.local/share/mcm-source` and builds it. Go, Node.js,
+  and pnpm run inside the build container, so they are not installed.
+- Adds the `mcmctl` command, ready to use in the terminal you already have open.
+
+Running the command again is safe. It updates MCM and keeps your settings, servers,
+and worlds. To read the script before running it, open [install.sh](install.sh).
+
+Add options after `bash -s --`. For example, to install without any questions:
 
 ```sh
-sudo dnf install -y podman git curl util-linux
+curl -fsSL https://raw.githubusercontent.com/ChokunPlayZ/Minecraft-Container-Manager/main/install.sh | bash -s -- --yes --port 9090
 ```
 
-Then install MCM:
+| Option | What it does |
+| --- | --- |
+| `--yes` | Accepts the defaults without asking. |
+| `--custom` | Walks through every setting, including HTTPS, passkeys, S3, and limits. |
+| `--port PORT` | Sets the web panel port. |
+| `--data-dir DIR` | Sets the folder for servers and worlds. |
+| `--backup-dir DIR` | Keeps backups in another folder or on another disk. |
+| `--runtime podman` or `docker` | Chooses the container engine. The default is Podman, or Docker when only that is already set up. |
+| `--panel host` or `container` | Runs the panel directly on the machine (default) or in a container. |
+| `--user NAME` | Chooses the account that runs MCM when installing as root. |
+| `--open-firewall` | Opens the ports in `ufw` or `firewalld` without asking. |
+
+### Run the panel directly or in a container
+
+Minecraft servers always run in containers. This choice is only about the panel:
+
+| | Directly (default) | In a container |
+| --- | --- | --- |
+| Update from the web page | Yes | No, run `mcmctl update` |
+| Panel files it can reach | Everything your user can | Its data, backup, and certificate paths |
+| Settings, worlds, and `mcmctl` commands | Same | Same |
+
+A containerized panel still controls Podman or Docker, so do not rely on it as a
+security boundary. It appears as `mcm-panel` in `podman ps` or `docker ps`.
+
+To switch later, run `mcmctl config` and change **Where the panel runs** in step 1,
+then restart. Nothing is moved, and your Minecraft servers keep running.
+
+### Install from a checkout
+
+With Podman or Docker already set up, you can install from a clone instead:
 
 ```sh
 git clone https://github.com/ChokunPlayZ/Minecraft-Container-Manager.git
@@ -32,64 +116,46 @@ cd Minecraft-Container-Manager
 ./mcmctl install
 ```
 
-The terminal wizard walks through the engine and API socket, storage, panel
-address, Minecraft ports, timezone, passkeys, HTTPS, default server limits,
-optional S3/CurseForge credentials, and login protection. Press Enter to keep
-each default. Review all settings and revisit any step before saving; type
-`:cancel` at any prompt to exit without saving. Existing settings and session
-secrets are kept, and credential input is hidden in the terminal.
+This opens the full wizard; `./mcmctl install --quick` asks only the essentials, and
+`--non-interactive` asks nothing. See
+[installation and operations](docs/operations.md#install-from-a-checkout) for
+the packages it needs.
 
-Flags such as `--runtime podman`, `--data-dir /absolute/path`, and `--port 9090`
-set the wizard's defaults. Use `--non-interactive` for unattended installation;
-without a terminal the installer also uses existing settings, flags, and defaults.
-Use `--interactive` to explicitly request the wizard with redirected input.
-
-Open `https://YOUR_SERVER_IP:8080` (or your configured address) and complete
-onboarding. MCM generates a self-signed certificate by default; trust its public certificate or accept the
-browser warning on first use. Open port 8080 and
-any published Minecraft ports in the host firewall if you connect remotely.
-For a host already running Docker, use `./mcmctl install --runtime docker` with
-an account that can access its Docker daemon.
-
-Already have this checkout or a failed `mcm.service` from the earlier setup?
-Run `./mcmctl install --runtime podman` from the updated project directory.
-It creates the previously missing `~/.config/mcm/mcm.env` and replaces the user
-service with the managed installation. Existing settings and credentials
-are preserved. If your server data is elsewhere, include its actual path:
+If you already have server data, include its path. If it belongs to a Compose
+panel, stop that panel first and keep using the same container engine:
 
 ```sh
 ./mcmctl install --runtime podman --data-dir /absolute/path/to/existing/data
 ```
 
-Keep using the same engine for existing Minecraft containers. If moving from a
-Compose panel, stop that panel first and pass its existing host data directory
-with `--data-dir`; run only one panel against that directory.
-
 ### Everyday commands
 
-From the checkout, use:
+`mcmctl` works from any folder. If you installed as root, run it as root too; it
+switches to the right account by itself.
 
 | Task | Command |
 | --- | --- |
-| Check status | `./mcmctl status` |
-| Follow logs | `./mcmctl logs` |
-| Start / stop / restart | `./mcmctl start` / `./mcmctl stop` / `./mcmctl restart` |
-| Edit settings step by step | `./mcmctl config` (offers a restart after saving) |
-| Open settings in a text editor | `./mcmctl config --editor`, then `./mcmctl restart` |
-| Download and install updates | `./mcmctl update` |
-| Build local changes | `./mcmctl update --local` |
-| Back up panel settings and database | `./mcmctl backup` |
-| Restore the last panel backup and version | `./mcmctl rollback` |
-| Enable / disable automatic startup | `./mcmctl enable` / `./mcmctl disable` |
-| Uninstall while keeping data | `./mcmctl uninstall` |
+| Check status | `mcmctl status` |
+| Show the panel address | `mcmctl url` |
+| Follow logs | `mcmctl logs` |
+| Start / stop / restart | `mcmctl start` / `mcmctl stop` / `mcmctl restart` |
+| Edit settings step by step | `mcmctl config` (offers a restart after saving) |
+| Open settings in a text editor | `mcmctl config --editor`, then `mcmctl restart` |
+| Download and install updates | `mcmctl update` |
+| Build local changes | `mcmctl update --local` |
+| Back up panel settings and database | `mcmctl backup` |
+| Restore the last panel backup and version | `mcmctl rollback` |
+| Enable / disable automatic startup | `mcmctl enable` / `mcmctl disable` |
+| Uninstall while keeping data | `mcmctl uninstall` |
 
-The command is also installed at `~/.local/bin/mcmctl` for use outside the
-checkout. Updates build before stopping the panel, save the installed version
-and panel database, and restore them if the new version cannot become ready.
-Minecraft containers continue running during a panel update.
+The command itself is installed at `~/.local/bin/mcmctl`. Updates build before
+stopping the panel, save the installed version and panel database, and restore
+them if the new version cannot become ready. Minecraft containers continue
+running during a panel update.
 
 Settings live in `~/.config/mcm/mcm.env`; the default database and server files
-live in `~/.local/share/mcm`. Guided changes save a copy of the previous settings
+live in `~/.local/share/mcm`. Guided changes, and reinstalls that change
+settings, save a copy of the previous settings
 under `~/.config/mcm/backups`. The installer enables the user service and tries
 to enable lingering so it starts at boot and continues after logout. If your
 host requires administrator authorization, it prints the one command to finish
@@ -97,8 +163,8 @@ that step. Keep the source checkout: `update` uses its current Git branch.
 
 See [installation and operations](docs/operations.md) for prerequisites,
 configuration, updates, backups, rollback, and troubleshooting. The Compose
-instructions below are alternatives for people who want to run the panel in
-a container.
+instructions below are alternatives for people who manage their containers with
+Compose, or who use macOS.
 
 ---
 
@@ -117,6 +183,7 @@ a container.
 
 ### 📦 Modpack Management Engine
 - **Modrinth & CurseForge Integration**: Browse, search, and 1-click install popular modpacks directly from Modrinth and CurseForge catalogs.
+- **Modpack URLs**: A modpack URL must be public (see **Remote Download** under the file manager). Upload archives that are hosted on your own network.
 - **Deep Modpack Inspection**: Automatically detects Minecraft version, mod loader, loader build, and recommended Java runtime before installation.
 - **Asynchronous Task Progress Tracking**: Live task progress monitoring (SSE stream and polling) for modpack downloads, extraction, and archiving.
 - **Client-Only Mod Sanitization**: Automatically scans and strips client-only mods (e.g. shaders, GUI optimizations, client audio mods) from server-side installations.
@@ -152,7 +219,7 @@ a container.
 
 ### 🌐 Proxy Networks & Multi-Server Architecture
 - **Dedicated Container Network (`mcm-network`)**: Sibling containers join an isolated Docker bridge network where each container is addressable by its internal hostname (`mcm-<server-id>`).
-- **Proxy Config Editor**: Built-in visual editor and configuration generator for Velocity (`velocity.toml`) and BungeeCord / Waterfall (`config.yml`).
+- **Proxy Config Editor**: Built-in visual editor and configuration generator for Velocity (`velocity.toml`) and BungeeCord / Waterfall (`config.yml`). It changes only the values you edit and keeps comments, unknown settings and formatting. A file it cannot read or edit safely opens in Raw mode with the reason. Editing requires the **Edit configuration** permission.
 - **Optional Host Ports**: Run backend servers entirely private on the internal Docker network with zero exposed host ports, routing all player traffic securely through your proxy.
 
 ### 🔄 Container Lifecycle, Rebuild Warnings & Server Cloning
@@ -160,11 +227,12 @@ a container.
 - **Dashboard Controls**: Start or stop a server from its fleet row. The action menu includes Restart, server-specific Backups, Copy server, and Force kill with confirmation.
 - **Rebuild Warning System**: Automatically detects when server configuration changes (Java runtime, memory limits, CPU quotas, port bindings) require container recreation and displays an actionable rebuild banner.
 - **1-Click Container Rebuild**: Recreate sibling containers on demand without data loss to apply updated configuration, memory limits, or base images. If online, the server is gracefully shut down first to cleanly save world data, the container is recreated, and it is automatically booted back up.
-- **Instant Server Duplication / Cloning**: 1-click server cloning (`POST /api/servers/:id/copy`) that duplicates server data, configurations, mods, and plugins while automatically allocating fresh host ports.
-- **Server Export & Import**: Export a server as ZIP, then use **Import server** beside **Create server** on the Servers page. New exports include the server type, version, build, RAM, Java and resource limits in `mcm-export.json`. Leave the name blank to retain the exported name, or enter a replacement. For older exports, enter a name, then open **Server settings** in the import dialog and supply the original type and version; RAM defaults to 2048 MB and Java is selected automatically. Imports restore all archived files into a new stopped server, assign a free game port (or no host port when private), and create the default automatic backup schedule. Container identities and additional host-port bindings are not reused; configure additional ports before starting. Limits: 2 GiB compressed, 8 GiB extracted, 100,000 entries. Unsafe paths, links, duplicate entries and damaged archives are rejected, and failed imports are cleaned up. Stop the source server before exporting for a consistent world save.
+- **Instant Server Duplication / Cloning**: 1-click server cloning (`POST /api/servers/:id/copy`) that duplicates server data, configurations, mods, and plugins while automatically allocating fresh host ports. Links and special files inside the server directory are not copied.
+- **Server Export & Import**: Export a server as ZIP, then use **Import server** beside **Create server** on the Servers page. New exports include the server type, version, build, RAM, Java and resource limits in `mcm-export.json`. Leave the name blank to retain the exported name, or enter a replacement. For older exports, enter a name, then open **Server settings** in the import dialog and supply the original type and version; RAM defaults to 2048 MB and Java is selected automatically. Imports restore all archived files into a new stopped server, assign a free game port (or no host port when private), and create the default automatic backup schedule. Container identities and additional host-port bindings are not reused; configure additional ports before starting. Limits: 2 GiB compressed, 8 GiB extracted, 100,000 entries. Unsafe paths, links, duplicate entries and damaged archives are rejected, and failed imports are cleaned up. Stop the source server before exporting for a consistent world save. Links and special files are not exported, and the export stops with an error if a file is replaced by one while it runs.
 
 ### ⚡ Live Console & Command Line
 - **Real-Time Streaming**: Live server logs streamed directly to the browser using Server-Sent Events (SSE).
+- **Read-Only Viewing**: Opening the console never installs or provisions a server. A server that has not been started shows an empty console, and its logs appear once it starts.
 - **Last-Event-ID Resumption**: Seamlessly reconnects to log streams after network hiccups without duplicate messages or log gaps.
 - **Interactive Command Input**: Send console commands directly to the running server via native FIFO stdin pipe (`/tmp/console.in`) with RCON fallback.
 - **Smart Auto-Scroll**: Sticky bottom-scrolling that pauses automatically when scrolling up to inspect past logs.
@@ -203,7 +271,7 @@ a container.
 
 **App Settings** in the main navigation contains shared installation controls: updates, DNS providers, port allocation, Discord notifications, and the CurseForge API key. Changes apply to all panel users.
 
-Open **User Settings** from your profile in the sidebar or the avatar on mobile to manage your email, password, two-factor authentication, and passkeys. **Appearance** contains the theme preference, which is saved in the current browser and also available from the header theme menu.
+Open **User Settings** from your profile in the sidebar or the avatar on mobile to manage your email, password, two-factor authentication, and passkeys. With two-factor authentication on, password sign-in asks for a code from your authenticator app. **Sign in with a passkey** replaces both the password and the code, so the device must verify you with a PIN or biometrics. Browsers only offer passkeys over HTTPS (or on `localhost`) and at a host name, not an IP address; set `MCM_WEB_AUTHN_RPID` to that host name and `MCM_WEB_AUTHN_RP_ORIGIN` to the full address you open. **Appearance** contains the theme preference, which is saved in the current browser and also available from the header theme menu.
 
 App settings remain at `/settings`; personal settings are at `/user-settings`. Existing `/settings?tab=account` links redirect to User Settings.
 
@@ -246,6 +314,7 @@ The authenticated API exposes `GET`/`PUT /api/notifications/discord` and `POST /
 ### ⚙️ Server Properties & Visual MOTD Designer
 - **Interactive Property Editor**: Configure key gameplay settings (difficulty, gamemode, PvP, view distance, flight, spawn protection, hardcore, simulation distance, etc.) with intuitive UI toggles.
 - **Raw Configuration Mode**: Direct editing of the `server.properties` text file when raw precision is needed.
+- **Safe Edits**: Lines you do not change are kept as written. Escapes such as `\u00A7` are shown decoded, reloading asks before discarding unsaved changes, and users without the **Edit configuration** permission see a read-only view.
 - **Visual MOTD Designer**: Design server MOTDs with color pickers, Minecraft formatting codes (`§a`, `§l`, etc.), and a real-time server list ping preview.
 
 ### 📁 Full-Featured File Manager
@@ -254,6 +323,13 @@ The authenticated API exposes `GET`/`PUT /api/notifications/discord` and `POST /
 - **Inline Text Editor**: Edit configuration files (`yml`, `json`, `properties`, `toml`, `txt`) directly in the browser.
 - **Archive Operations**: Create zip archives and extract zip files in place.
 - **Remote Download**: Fetch remote files or datapacks directly from an external URL.
+  URL downloads (files, mods/plugins and modpacks, including the files a modpack
+  lists) only reach public internet addresses. LAN, loopback, link-local and CGNAT
+  (`100.64.0.0/10`, which Tailscale uses) URLs are refused, including through
+  redirects and DNS names; upload the file instead. `HTTP_PROXY`, `HTTPS_PROXY`
+  and `NO_PROXY` still apply. With a proxy, the panel host must be able to resolve
+  the download's hostname. The proxy then looks the name up again itself, so
+  configure it to refuse private addresses too.
 
 ### 🌐 SRV DNS Routing & Port Management
 - **RFC 2782 DNS SRV Management**: Automatically registers, updates, and removes `_minecraft._tcp` SRV records via Cloudflare, Porkbun, DigitalOcean, or Amazon Route 53.
@@ -568,6 +644,7 @@ service lifecycle and recovery commands.
 | `DOCKER_HOST` | Runtime-specific socket | API endpoint for Docker or Podman. Docker defaults to `unix:///var/run/docker.sock`; Podman defaults are described above. |
 | `MCM_CONTAINER_RUNTIME` | `docker` | Container engine: `docker` or `podman`. |
 | `MCM_CONTAINER_HOST` | *(empty)* | API endpoint override for either engine; takes priority over `DOCKER_HOST`. |
+| `MCM_PANEL_MODE` | `host` | Installations managed by `mcmctl` only: run the panel directly (`host`) or in a container (`container`). Change it with `mcmctl config`. |
 | `CONTAINER_HOST` | *(empty)* | Podman endpoint fallback when `MCM_CONTAINER_HOST` and `DOCKER_HOST` are unset. |
 | `MCM_PODMAN_SOCKET` | `/run/podman/podman.sock` | Absolute host socket path mounted by `podman-compose.yml`, without `unix://`; set explicitly for rootless or VM deployments. |
 | `MCM_PODMAN_PASTA` | `false` | Use pasta to preserve source IPs on rootless Podman containers with a published game port. Those containers run outside the shared bridge. |
@@ -759,7 +836,7 @@ server if it is running and starts it again after the archive is created.
 | `POST` | `/api/servers/:id/mods/updates/check` | Check for updates across Modrinth and CurseForge catalogs. |
 | `GET` | `/api/servers/:id/mods/upgrade-check` | Check mod compatibility for upgrading the server's Minecraft version. |
 | `POST` | `/api/servers/:id/mods/upgrade-apply` | Apply version upgrade across mods and server platform. |
-| `GET` | `/api/servers/:id/mods/:name/versions` | Fetch all available versions and jar files for a specific mod. |
+| `GET` | `/api/servers/:id/mods/:name/versions` | Fetch all available versions and jar files for a specific mod. Optional `target_version` lists builds for that Minecraft version instead of the server's current one. |
 | `POST` | `/api/servers/:id/mods/:name/update` | Update a specific mod jar to a target version. |
 | `POST` | `/api/servers/:id/mods/sanitize-client-only` | Scan and remove client-only mods from the server. |
 
@@ -937,6 +1014,7 @@ Choose the provider under **App Settings → DNS Providers** and use **Test Conn
 │   │   └── styles/         # CSS design system and theme tokens
 │   └── tests/              # Vitest test suite for web components and utilities
 ├── deploy/                 # Service examples and installer regression tests
+├── install.sh              # One-command installer that prepares a new Linux machine
 ├── mcmctl                  # Linux install, service management, update, and recovery
 ├── Dockerfile              # Multi-stage production build (Node -> Go -> Final Alpine)
 └── docker-compose.yml      # Docker Compose configuration
@@ -951,6 +1029,9 @@ Go static and formatting checks, backend tests, race tests, deployment tests,
 and frontend type checks, lint, tests and production build. Install frontend
 dependencies with `pnpm --dir web install --frozen-lockfile` first. The committed
 GitHub Actions workflow runs the same gate.
+
+Run `make test-install` to install the working tree on a bare Ubuntu machine booted
+in Docker. Choose another system with `make test-install IMAGE=debian:12 ACCOUNT=user`.
 
 The running binary's commit and build time appear under **App Settings → Updates →
 Panel software** and in `mcm --version`. Managed Linux installations can check

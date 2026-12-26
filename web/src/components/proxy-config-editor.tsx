@@ -16,6 +16,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { api, ApiError } from '../api/client';
+import { usePermissions } from '../lib/auth';
 import type { Server } from '../api/types';
 import {
   DEFAULT_BUNGEE_YAML,
@@ -30,26 +31,38 @@ import {
   serializeBungeeYaml,
   serializeVelocityToml,
 } from '../lib/proxy-config';
+import { decodeDesignerValue } from '../lib/server-properties';
 import { MotdDesigner } from './motd-designer';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from './ui/card';
 import { Input } from './ui/input';
+import { useModal } from './ui/modal';
 import { Select } from './ui/select';
 import { Switch } from './ui/switch';
 import { Textarea } from './ui/textarea';
+
+// The shared Select omits empty values, so the placeholder needs one of its own.
+const NO_PANEL_SERVER = 'none';
 
 export function ProxyConfigEditor({ server }: { server: Server }) {
   const isVelocity = server.server_type === 'velocity';
   const defaultTemplate = isVelocity ? DEFAULT_VELOCITY_TOML : DEFAULT_BUNGEE_YAML;
   const configFileName = isVelocity ? 'velocity.toml' : 'config.yml';
 
+  const canEdit = usePermissions()('servers.edit', server.id);
+  const { confirm, dialog } = useModal();
+  const parse = isVelocity ? parseVelocityToml : parseBungeeYaml;
+  const serialize = isVelocity ? serializeVelocityToml : serializeBungeeYaml;
+
+  // `rawContent` is the document; in Easy Config, `config` holds edits on top of it.
   const [rawContent, setRawContent] = useState('');
   const [initialContent, setInitialContent] = useState('');
-  const [config, setConfig] = useState<ProxyConfig>(() =>
-    isVelocity ? parseVelocityToml(defaultTemplate) : parseBungeeYaml(defaultTemplate)
-  );
-  const [, setLoaded] = useState(false);
+  const [config, setConfig] = useState<ProxyConfig | null>(null);
+  const [parseError, setParseError] = useState<string | null>(null);
+  const [missing, setMissing] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [maxPlayersDraft, setMaxPlayersDraft] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -60,7 +73,7 @@ export function ProxyConfigEditor({ server }: { server: Server }) {
 
   // Backend MCM Servers available in the panel
   const [panelServers, setPanelServers] = useState<Server[]>([]);
-  const [selectedMcmServerId, setSelectedMcmServerId] = useState<string>('');
+  const [selectedMcmServerId, setSelectedMcmServerId] = useState(NO_PANEL_SERVER);
 
   // Add Server Form
   const [showAddServer, setShowAddServer] = useState(false);
@@ -85,6 +98,20 @@ export function ProxyConfigEditor({ server }: { server: Server }) {
     }
   }, [server.id]);
 
+  // A file the form cannot read safely stays in Raw mode.
+  const openForm = useCallback((content: string) => {
+    try {
+      setConfig(parse(content));
+      setParseError(null);
+      return true;
+    } catch (err) {
+      setConfig(null);
+      setParseError(err instanceof Error ? err.message : 'The file could not be parsed.');
+      setViewMode('raw');
+      return false;
+    }
+  }, [parse]);
+
   const load = useCallback(async () => {
     setBusy(true);
     setError(null);
@@ -93,44 +120,59 @@ export function ProxyConfigEditor({ server }: { server: Server }) {
       const content = props.content || defaultTemplate;
       setRawContent(content);
       setInitialContent(content);
-      const parsed = isVelocity ? parseVelocityToml(content) : parseBungeeYaml(content);
-      setConfig(parsed);
+      setMissing(!props.content);
+      setMaxPlayersDraft(null);
+      setSaved(false);
+      openForm(content);
       setLoaded(true);
     } catch (err) {
       setError(err instanceof ApiError ? err.detail : `Failed to load ${configFileName}`);
     } finally {
       setBusy(false);
     }
-  }, [server.id, defaultTemplate, isVelocity, configFileName]);
+  }, [server.id, defaultTemplate, configFileName, openForm]);
 
   useEffect(() => {
     void load();
     void loadPanelServers();
   }, [load, loadPanelServers]);
 
-  const isDirty = useMemo(() => {
-    if (viewMode === 'raw') {
-      return rawContent !== initialContent;
+  const draft = useMemo(() => {
+    if (viewMode === 'raw' || !config) return { content: rawContent, error: null };
+    try {
+      return { content: serialize(config, rawContent), error: null };
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : 'Unsupported file layout.';
+      return { content: rawContent, error: `${reason} Use Raw mode to make this change.` };
     }
-    const currentSerialized = isVelocity
-      ? serializeVelocityToml(config)
-      : serializeBungeeYaml(config);
-    return currentSerialized !== initialContent;
-  }, [viewMode, rawContent, initialContent, isVelocity, config]);
+  }, [viewMode, config, rawContent, serialize]);
+
+  const isDirty = loaded && (draft.content !== initialContent || draft.error !== null);
+  const canSave = loaded && !draft.error && (isDirty || missing);
+
+  async function reload() {
+    if (
+      isDirty &&
+      !(await confirm('Reloading replaces your unsaved changes with the file on disk.', {
+        title: 'Discard unsaved changes?',
+        confirmLabel: 'Discard and reload',
+        destructive: true,
+      }))
+    ) {
+      return;
+    }
+    await load();
+  }
 
   const handleModeChange = (mode: 'interactive' | 'raw') => {
-    if (mode === viewMode) return;
+    if (mode === viewMode || !loaded) return;
     if (mode === 'raw') {
-      const serialized = isVelocity
-        ? serializeVelocityToml(config)
-        : serializeBungeeYaml(config);
-      setRawContent(serialized);
-    } else {
-      const parsed = isVelocity
-        ? parseVelocityToml(rawContent)
-        : parseBungeeYaml(rawContent);
-      setConfig(parsed);
+      // A change that cannot be written is dropped; the message says to redo it here.
+      setRawContent(draft.content);
+    } else if (!openForm(rawContent)) {
+      return;
     }
+    setMaxPlayersDraft(null);
     setViewMode(mode);
   };
 
@@ -139,26 +181,22 @@ export function ProxyConfigEditor({ server }: { server: Server }) {
     setError(null);
     setSaved(false);
     try {
-      const contentToSave =
-        viewMode === 'raw'
-          ? rawContent
-          : isVelocity
-            ? serializeVelocityToml(config)
-            : serializeBungeeYaml(config);
-
-      const res = await api.saveProperties(server.id, contentToSave);
+      const res = await api.saveProperties(server.id, draft.content);
       setRawContent(res.content);
       setInitialContent(res.content);
-      const updatedConfig = isVelocity
-        ? parseVelocityToml(res.content)
-        : parseBungeeYaml(res.content);
-      setConfig(updatedConfig);
+      setMissing(false);
+      openForm(res.content);
       setSaved(true);
     } catch (err) {
       setError(err instanceof ApiError ? err.detail : `Failed to save ${configFileName}`);
     } finally {
       setBusy(false);
     }
+  };
+
+  const updateConfig = (change: (prev: ProxyConfig) => ProxyConfig) => {
+    setSaved(false);
+    setConfig((prev) => prev && change(prev));
   };
 
   // Add backend server
@@ -174,12 +212,15 @@ export function ProxyConfigEditor({ server }: { server: Server }) {
       setAddServerError('Server target address is required.');
       return;
     }
-    if (config.servers.some((s) => s.name.toLowerCase() === trimmedName)) {
+    if (isVelocity && trimmedName === 'try') {
+      setAddServerError('"try" is reserved by Velocity and cannot be a server name.');
+      return;
+    }
+    if (config?.servers.some((s) => s.name.toLowerCase() === trimmedName)) {
       setAddServerError(`Server "${trimmedName}" is already registered.`);
       return;
     }
 
-    setSaved(false);
     const newEntry: ProxyBackendServer = {
       name: trimmedName,
       address: trimmedAddr,
@@ -187,7 +228,7 @@ export function ProxyConfigEditor({ server }: { server: Server }) {
       restricted: newServerRestricted,
     };
 
-    setConfig((prev) => {
+    updateConfig((prev) => {
       const nextServers = [...prev.servers, newEntry];
       const nextTry = prev.tryServers.length === 0 ? [trimmedName] : prev.tryServers;
       return { ...prev, servers: nextServers, tryServers: nextTry };
@@ -199,13 +240,12 @@ export function ProxyConfigEditor({ server }: { server: Server }) {
     setNewServerAddress('');
     setNewServerMotd('');
     setNewServerRestricted(false);
-    setSelectedMcmServerId('');
+    setSelectedMcmServerId(NO_PANEL_SERVER);
     setAddServerError(null);
   };
 
   const handleDeleteServer = (name: string) => {
-    setSaved(false);
-    setConfig((prev) => ({
+    updateConfig((prev) => ({
       ...prev,
       servers: prev.servers.filter((s) => s.name !== name),
       tryServers: prev.tryServers.filter((t) => t !== name),
@@ -213,8 +253,7 @@ export function ProxyConfigEditor({ server }: { server: Server }) {
   };
 
   const toggleTryServer = (name: string) => {
-    setSaved(false);
-    setConfig((prev) => {
+    updateConfig((prev) => {
       const exists = prev.tryServers.includes(name);
       const nextTry = exists
         ? prev.tryServers.filter((t) => t !== name)
@@ -226,7 +265,7 @@ export function ProxyConfigEditor({ server }: { server: Server }) {
   // When user picks a server from panel dropdown
   const handleSelectPanelServer = (id: string) => {
     setSelectedMcmServerId(id);
-    if (!id) return;
+    if (id === NO_PANEL_SERVER) return;
     const target = panelServers.find((s) => s.id === id);
     if (target) {
       // Suggest sanitized name
@@ -248,13 +287,12 @@ export function ProxyConfigEditor({ server }: { server: Server }) {
   };
 
   const handleGenerateSecret = () => {
-    setSaved(false);
     const secret = generateForwardingSecret();
-    setConfig((prev) => ({ ...prev, forwardingSecret: secret }));
+    updateConfig((prev) => ({ ...prev, forwardingSecret: secret }));
   };
 
   const handleCopySecret = () => {
-    if (!config.forwardingSecret) return;
+    if (!config?.forwardingSecret) return;
     void navigator.clipboard.writeText(config.forwardingSecret);
     setCopiedSecret(true);
     setTimeout(() => setCopiedSecret(false), 2000);
@@ -306,35 +344,59 @@ export function ProxyConfigEditor({ server }: { server: Server }) {
               </button>
             </div>
 
-            {/* Save Button */}
             <Button
-              size="sm"
-              onClick={() => void handleSave()}
-              disabled={busy || !isDirty}
-              className="gap-1.5 text-xs h-8"
+              variant="ghost"
+              size="icon"
+              onClick={() => void reload()}
+              disabled={busy}
+              aria-label="Reload configuration"
+              title="Reload from disk"
+              className="h-8 w-8"
             >
-              {busy ? (
-                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-              ) : saved ? (
-                <Check className="h-3.5 w-3.5 text-emerald-400" />
-              ) : (
-                <Save className="h-3.5 w-3.5" />
-              )}
-              <span>{saved ? 'Saved' : isDirty ? 'Save Changes' : 'Saved'}</span>
+              <RefreshCw className="h-4 w-4" />
             </Button>
+
+            {/* Save Button */}
+            {canEdit && (
+              <Button
+                size="sm"
+                onClick={() => void handleSave()}
+                disabled={busy || !canSave}
+                className="gap-1.5 text-xs h-8"
+              >
+                {busy ? (
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                ) : saved ? (
+                  <Check className="h-3.5 w-3.5 text-emerald-400" />
+                ) : (
+                  <Save className="h-3.5 w-3.5" />
+                )}
+                <span>{saved ? 'Saved' : canSave || isDirty ? 'Save Changes' : 'Saved'}</span>
+              </Button>
+            )}
           </div>
         </div>
 
-        {error && (
-          <div className="mt-3 flex items-center gap-2 rounded-lg bg-destructive/10 p-2.5 text-xs text-destructive">
-            <AlertCircle className="h-4 w-4 shrink-0" />
-            <span>{error}</span>
-          </div>
+        {[error, draft.error, parseError && `${parseError} Easy Config is unavailable until the raw file is fixed.`]
+          .filter(Boolean)
+          .map((message) => (
+            <div key={message} className="mt-3 flex items-center gap-2 rounded-lg bg-destructive/10 p-2.5 text-xs text-destructive">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>{message}</span>
+            </div>
+          ))}
+        {!canEdit && (
+          <p className="mt-3 text-xs text-muted-foreground">
+            Read-only. Changing these settings requires the Edit configuration permission.
+          </p>
         )}
       </CardHeader>
 
       <CardContent className="p-6">
-        {viewMode === 'raw' ? (
+        {dialog}
+        {!loaded ? (
+          <p className="text-xs text-muted-foreground">{busy ? 'Loading…' : `${configFileName} is not loaded.`}</p>
+        ) : viewMode === 'raw' || !config ? (
           /* Raw Editor View */
           <div className="space-y-3">
             <div className="flex items-center justify-between text-xs text-muted-foreground">
@@ -345,8 +407,10 @@ export function ProxyConfigEditor({ server }: { server: Server }) {
               value={rawContent}
               onChange={(e) => {
                 setRawContent(e.target.value);
+                setParseError(null);
                 setSaved(false);
               }}
+              readOnly={!canEdit}
               rows={22}
               className="font-mono text-xs leading-relaxed bg-muted/20 resize-y"
               placeholder={`# ${configFileName} contents`}
@@ -405,19 +469,21 @@ export function ProxyConfigEditor({ server }: { server: Server }) {
                       Servers mapped to this proxy. Containers on the panel network can be referenced as <code>mcm-:id:25565</code> without needing exposed host ports.
                     </p>
                   </div>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => setShowAddServer(!showAddServer)}
-                    className="gap-1.5 text-xs"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    <span>Add Backend Server</span>
-                  </Button>
+                  {canEdit && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setShowAddServer(!showAddServer)}
+                      className="gap-1.5 text-xs"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>Add Backend Server</span>
+                    </Button>
+                  )}
                 </div>
 
                 {/* Add Server Inline Form */}
-                {showAddServer && (
+                {showAddServer && canEdit && (
                   <div className="rounded-xl border border-primary/20 bg-primary/5 p-4 space-y-4 animate-fadeIn">
                     <div className="flex items-center justify-between border-b border-border/40 pb-2">
                       <span className="text-xs font-semibold text-foreground">Register New Backend Server</span>
@@ -443,7 +509,7 @@ export function ProxyConfigEditor({ server }: { server: Server }) {
                           onValueChange={(selectedValue) => handleSelectPanelServer(selectedValue)}
                           className="text-xs"
                         >
-                          <option value="">-- Choose an existing panel server --</option>
+                          <option value={NO_PANEL_SERVER}>-- Choose an existing panel server --</option>
                           {panelServers.map((ps) => (
                             <option key={ps.id} value={ps.id}>
                               {ps.name} ({ps.server_type} {ps.version}) {ps.host_port > 0 ? `· Port ${ps.host_port}` : '· Behind Proxy'}
@@ -567,6 +633,7 @@ export function ProxyConfigEditor({ server }: { server: Server }) {
 
                           <div className="flex items-center gap-2">
                             <Button
+                              disabled={!canEdit}
                               size="sm"
                               variant={isTryServer ? 'secondary' : 'outline'}
                               onClick={() => toggleTryServer(srv.name)}
@@ -576,6 +643,7 @@ export function ProxyConfigEditor({ server }: { server: Server }) {
                             </Button>
                             <Button
                               aria-label={`Remove backend ${srv.name}`}
+                              disabled={!canEdit}
                               size="sm"
                               variant="ghost"
                               onClick={() => handleDeleteServer(srv.name)}
@@ -630,10 +698,8 @@ export function ProxyConfigEditor({ server }: { server: Server }) {
                     <label className="text-xs font-medium text-foreground">Bind Address &amp; Port</label>
                     <Input
                       value={config.bind}
-                      onChange={(e) => {
-                        setSaved(false);
-                        setConfig((prev) => ({ ...prev, bind: e.target.value }));
-                      }}
+                      readOnly={!canEdit}
+                      onChange={(e) => updateConfig((prev) => ({ ...prev, bind: e.target.value }))}
                       className="font-mono text-xs"
                       placeholder="0.0.0.0:25577"
                     />
@@ -648,10 +714,15 @@ export function ProxyConfigEditor({ server }: { server: Server }) {
                       type="number"
                       min={1}
                       max={100000}
-                      value={config.showMaxPlayers}
+                      value={maxPlayersDraft ?? config.showMaxPlayers}
+                      readOnly={!canEdit}
+                      onBlur={() => setMaxPlayersDraft(null)}
                       onChange={(e) => {
-                        setSaved(false);
-                        setConfig((prev) => ({ ...prev, showMaxPlayers: parseInt(e.target.value, 10) || 500 }));
+                        setMaxPlayersDraft(e.target.value);
+                        const slots = Number(e.target.value);
+                        if (e.target.value !== '' && Number.isInteger(slots)) {
+                          updateConfig((prev) => ({ ...prev, showMaxPlayers: slots }));
+                        }
                       }}
                       className="text-xs"
                     />
@@ -667,13 +738,12 @@ export function ProxyConfigEditor({ server }: { server: Server }) {
                     <Sparkles className="h-3.5 w-3.5 text-primary" />
                     <span>Proxy Message of the Day (MOTD)</span>
                   </label>
-                  <MotdDesigner
-                    value={config.motd}
-                    onChange={(val) => {
-                      setSaved(false);
-                      setConfig((prev) => ({ ...prev, motd: val }));
-                    }}
-                  />
+                  <fieldset disabled={!canEdit} className="min-w-0">
+                    <MotdDesigner
+                      value={config.motd}
+                      onChange={(val) => updateConfig((prev) => ({ ...prev, motd: decodeDesignerValue(val) }))}
+                    />
+                  </fieldset>
                 </div>
               </div>
             )}
@@ -690,11 +760,10 @@ export function ProxyConfigEditor({ server }: { server: Server }) {
                     </p>
                   </div>
                   <Switch
+                    aria-label="Online Mode"
                     checked={config.onlineMode}
-                    onCheckedChange={(val) => {
-                      setSaved(false);
-                      setConfig((prev) => ({ ...prev, onlineMode: val }));
-                    }}
+                    disabled={!canEdit}
+                    onCheckedChange={(val) => updateConfig((prev) => ({ ...prev, onlineMode: val }))}
                   />
                 </div>
 
@@ -707,13 +776,13 @@ export function ProxyConfigEditor({ server }: { server: Server }) {
                   <Select
                     aria-label="Player info forwarding mode"
                     value={config.playerInfoForwardingMode}
-                    onValueChange={(selectedValue) => {
-                      setSaved(false);
-                      setConfig((prev) => ({
+                    disabled={!canEdit}
+                    onValueChange={(selectedValue) =>
+                      updateConfig((prev) => ({
                         ...prev,
                         playerInfoForwardingMode: selectedValue as PlayerForwardingMode,
-                      }));
-                    }}
+                      }))
+                    }
                     className="text-xs"
                   >
                     {isVelocity ? (
@@ -743,24 +812,24 @@ export function ProxyConfigEditor({ server }: { server: Server }) {
                         <Lock className="h-3.5 w-3.5 text-primary" />
                         <span>Velocity Forwarding Secret</span>
                       </span>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={handleGenerateSecret}
-                        className="text-xs h-7"
-                      >
-                        Generate New Secret
-                      </Button>
+                      {canEdit && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={handleGenerateSecret}
+                          className="text-xs h-7"
+                        >
+                          Generate New Secret
+                        </Button>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-2">
                       <Input
                         type={showSecret ? 'text' : 'password'}
                         value={config.forwardingSecret}
-                        onChange={(e) => {
-                          setSaved(false);
-                          setConfig((prev) => ({ ...prev, forwardingSecret: e.target.value }));
-                        }}
+                        readOnly={!canEdit}
+                        onChange={(e) => updateConfig((prev) => ({ ...prev, forwardingSecret: e.target.value }))}
                         placeholder="Click Generate to create a secret"
                         className="font-mono text-xs"
                       />

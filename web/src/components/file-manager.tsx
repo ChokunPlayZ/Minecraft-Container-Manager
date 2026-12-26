@@ -81,13 +81,22 @@ function isEditable(entry: FileEntry): boolean {
   return TEXT_EXTENSIONS.has(ext) || EDITABLE_NAMES.has(lower);
 }
 
+type Listing = { path: string; entries: FileEntry[]; failed?: boolean };
+const NO_ENTRIES: FileEntry[] = [];
+
 export function FileManager({ server, onNBTDirtyChange }: { server: Server; onNBTDirtyChange?: (dirty: boolean) => void }) {
   const can = usePermissions();
   const canWrite = can('files.write', server.id);
   const canDelete = can('files.delete', server.id);
   const [nbtPath, setNBTPath] = useState<string | null>(null);
   const [cwd, setCwd] = useState('');
-  const [entries, setEntries] = useState<FileEntry[]>([]);
+  const [listing, setListing] = useState<Listing | null>(null);
+  // Entries only count for the folder they were listed from, so actions can
+  // never pair one folder's names with another folder's path.
+  const loading = listing?.path !== cwd;
+  const entries = listing && !loading ? listing.entries : NO_ENTRIES;
+  const cwdRef = useRef(cwd);
+  const listRequest = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
@@ -154,13 +163,19 @@ export function FileManager({ server, onNBTDirtyChange }: { server: Server; onNB
   }, [server.id]);
 
   const load = useCallback(async () => {
+    // A save that finishes after the user has moved on still holds the old folder.
+    if (cwd !== cwdRef.current) return;
+    const request = ++listRequest.current;
     setError(null);
     try {
       const res = await api.listFiles(server.id, cwd);
+      if (request !== listRequest.current) return;
       const nextEntries = res.entries ?? [];
-      setEntries(nextEntries);
+      setListing({ path: cwd, entries: nextEntries });
       setSelectedNames((previous) => new Set(nextEntries.filter((entry) => previous.has(entry.name)).map((entry) => entry.name)));
     } catch (err) {
+      if (request !== listRequest.current) return;
+      setListing((previous) => previous?.path === cwd ? previous : { path: cwd, entries: [], failed: true });
       setError(err instanceof ApiError ? err.detail : 'Failed to load files');
     }
   }, [server.id, cwd]);
@@ -184,6 +199,11 @@ export function FileManager({ server, onNBTDirtyChange }: { server: Server; onNB
     }
   }
 
+  function openFolder(path: string) {
+    cwdRef.current = path;
+    setCwd(path);
+  }
+
   function segments(): string[] {
     return cwd ? cwd.split('/').filter(Boolean) : [];
   }
@@ -191,12 +211,12 @@ export function FileManager({ server, onNBTDirtyChange }: { server: Server; onNB
   function goUp() {
     const parts = segments();
     parts.pop();
-    setCwd(parts.join('/'));
+    openFolder(parts.join('/'));
   }
 
   function navigate(seg: number) {
     const parts = segments();
-    setCwd(parts.slice(0, seg).join('/'));
+    openFolder(parts.slice(0, seg).join('/'));
   }
 
   async function closeEditor() {
@@ -436,9 +456,17 @@ export function FileManager({ server, onNBTDirtyChange }: { server: Server; onNB
   }
 
   async function handleRename(entry: FileEntry) {
+    // A save in flight under the old path would recreate the old file.
+    if (editorBusy) return;
     const name = await prompt(`Rename "${entry.name}" to:`, entry.name, { title: 'Rename item', confirmLabel: 'Rename' });
     if (!name || name.trim() === entry.name) return;
-    await run(() => api.renameFile(server.id, joinPath(cwd, entry.name), name.trim()));
+    const from = joinPath(cwd, entry.name);
+    const to = joinPath(cwd, name.trim());
+    await run(async () => {
+      await api.renameFile(server.id, from, name.trim());
+      // Keep an open file, or one inside a renamed folder, saving to where it went.
+      setEditorPath((path) => path === from || path?.startsWith(`${from}/`) ? `${to}${path.slice(from.length)}` : path);
+    });
   }
 
   async function handleDelete(entry: FileEntry) {
@@ -508,7 +536,7 @@ export function FileManager({ server, onNBTDirtyChange }: { server: Server; onNB
 
   function handleEntryClick(entry: FileEntry) {
     if (entry.is_directory) {
-      setCwd(joinPath(cwd, entry.name));
+      openFolder(joinPath(cwd, entry.name));
       return;
     }
     if (isNBTFile(entry.name)) {
@@ -666,7 +694,7 @@ export function FileManager({ server, onNBTDirtyChange }: { server: Server; onNB
             <button
               type="button"
               disabled={busy}
-              onClick={() => setCwd('')}
+              onClick={() => openFolder('')}
               className="inline-flex items-center rounded px-1.5 py-0.5 font-medium text-muted-foreground hover:bg-secondary hover:text-foreground"
             >
               <Folder className="mr-1 h-4 w-4 text-amber-600" /> server root
@@ -684,7 +712,7 @@ export function FileManager({ server, onNBTDirtyChange }: { server: Server; onNB
                 </button>
               </span>
             ))}
-            {(cwd === '' || cwd.includes('/')) && (
+            {cwd !== '' && (
               <Button aria-label="Go up" variant="ghost" size="icon" title="Go up" disabled={busy} onClick={goUp} className="ml-1 h-6 w-6">
                 <ArrowUp className="h-3.5 w-3.5" />
               </Button>
@@ -717,7 +745,10 @@ export function FileManager({ server, onNBTDirtyChange }: { server: Server; onNB
           <ContextMenu>
           <ContextMenuTrigger asChild>
           <div tabIndex={0} aria-label="File browser" className="max-h-[65vh] min-h-40 divide-y overflow-y-auto rounded-b-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
-            {entries.length === 0 && (
+            {loading && (
+              <p role="status" className="flex items-center justify-center gap-2 px-4 py-8 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />Loading folder…</p>
+            )}
+            {!loading && !listing?.failed && entries.length === 0 && (
               <div className="empty-state"><Folder /><h3 className="section-heading">Empty folder</h3><p>Upload a file or create a folder using the controls above.</p></div>
             )}
             {entries.map((e) => {
@@ -827,7 +858,7 @@ export function FileManager({ server, onNBTDirtyChange }: { server: Server; onNB
                         <Archive className="h-4 w-4" />
                       </Button>
                     )}
-                    <Button variant="ghost" size="icon" title="Rename" aria-label="Rename" disabled={!canWrite || busy} onClick={() => void handleRename(e)}>
+                    <Button variant="ghost" size="icon" title="Rename" aria-label="Rename" disabled={!canWrite || busy || editorBusy} onClick={() => void handleRename(e)}>
                       <TextCursorInput className="h-4 w-4" />
                     </Button>
                     <Button
@@ -859,7 +890,7 @@ export function FileManager({ server, onNBTDirtyChange }: { server: Server; onNB
                   {!e.is_directory && e.name.toLowerCase().endsWith('.zip') ?
                     <ContextMenuItem disabled={!canWrite || busy} onSelect={() => void handleUnzip(e)}><Layers />Unzip archive</ContextMenuItem> :
                     <ContextMenuItem disabled={!canWrite || busy} onSelect={() => void handleArchive(e)}><Archive />Archive as zip</ContextMenuItem>}
-                  <ContextMenuItem disabled={!canWrite || busy} onSelect={() => void handleRename(e)}><TextCursorInput />Rename</ContextMenuItem>
+                  <ContextMenuItem disabled={!canWrite || busy || editorBusy} onSelect={() => void handleRename(e)}><TextCursorInput />Rename</ContextMenuItem>
                   <ContextMenuSeparator />
                   <ContextMenuItem className="text-destructive focus:text-destructive" disabled={!canDelete || busy || editorBusy} onSelect={() => void handleDelete(e)}><Trash2 />Delete</ContextMenuItem>
                   </>}
