@@ -177,7 +177,10 @@ func (s *Server) handlePasskeyLoginFinish(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusUnauthorized, "unauthorized", "account is unavailable")
 		return
 	}
-	s.issueSession(w, r, wu.UserID())
+	if err := s.issueSession(w, r, wu.UserID()); err != nil {
+		s.writeSessionError(w, r, err, "could not start a session")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

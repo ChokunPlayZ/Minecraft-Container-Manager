@@ -14,7 +14,7 @@ import (
 	"github.com/mcm-panel/mcm/internal/db"
 )
 
-func newPasskeyTestServer(t *testing.T) (*Server, auth.User) {
+func newPasskeyStoreServer(t *testing.T) (*Server, *db.Store) {
 	t.Helper()
 	store, err := db.Open(filepath.Join(t.TempDir(), "mcm.db"))
 	if err != nil {
@@ -35,6 +35,12 @@ func newPasskeyTestServer(t *testing.T) (*Server, auth.User) {
 		webAuthn:   webAuthn,
 		ceremonies: newCeremonyStore(),
 	}
+	return s, store
+}
+
+func newPasskeyTestServer(t *testing.T) (*Server, auth.User) {
+	t.Helper()
+	s, _ := newPasskeyStoreServer(t)
 	user, err := s.users.Create(context.Background(), "key@example.test", "hash")
 	if err != nil {
 		t.Fatal(err)
