@@ -15,6 +15,7 @@ import {
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { formatCount } from '../api/modrinth';
+import { safeExternalUrl } from '../lib/external-url';
 
 export type PluginProvider = 'modrinth' | 'hangar' | 'spiget' | 'curseforge';
 
@@ -139,6 +140,7 @@ export function PluginCard({
   const [imgError, setImgError] = useState(false);
   const theme = PROVIDER_THEMES[provider] || PROVIDER_THEMES.modrinth;
   const FallbackIcon = fallbackIcon || theme.defaultIcon;
+  const externalHref = safeExternalUrl(externalUrl);
 
   return (
     <div
@@ -246,9 +248,9 @@ export function PluginCard({
                 {category}
               </Badge>
             )}
-            {externalUrl && (
+            {externalHref && (
               <a
-                href={externalUrl}
+                href={externalHref}
                 target="_blank"
                 rel="noreferrer"
                 className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground transition-colors"

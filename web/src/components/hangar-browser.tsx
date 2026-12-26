@@ -636,7 +636,7 @@ export function HangarBrowser({
                 downloads={project.stats.downloads}
                 stars={project.stats.stars}
                 category={project.category.replace(/_/g, ' ')}
-                externalUrl={`https://hangar.papermc.io/${project.namespace.owner}/${project.namespace.slug}`}
+                externalUrl={`https://hangar.papermc.io/${encodeURIComponent(project.namespace.owner)}/${encodeURIComponent(project.namespace.slug)}`}
                 externalLabel="Hangar"
                 installLabel="Install Latest"
                 onInstall={() => void handleOneClickInstall(project)}

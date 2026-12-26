@@ -8,6 +8,7 @@ import {
 } from '../api/mod-details';
 import { MOD_PROVIDER_LABELS } from '../api/mod-icons';
 import type { Mod, ModList } from '../api/types';
+import { safeExternalUrl } from '../lib/external-url';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { DialogBackdrop } from './ui/dialog-backdrop';
@@ -16,10 +17,6 @@ interface InstalledModDetailsDialogProps {
   mod: Mod;
   type: ModList['type'];
   onClose: () => void;
-}
-
-function safeExternalUrl(url?: string | null): string | undefined {
-  if (url && /^https?:\/\//i.test(url)) return url;
 }
 
 export function InstalledModDetailsDialog({ mod, type, onClose }: InstalledModDetailsDialogProps) {

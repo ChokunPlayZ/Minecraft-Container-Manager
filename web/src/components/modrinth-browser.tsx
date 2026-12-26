@@ -1114,7 +1114,7 @@ export function ModrinthBrowser({
                 downloads={project.downloads}
                 follows={project.follows}
                 badges={badges}
-                externalUrl={`https://modrinth.com/${project.project_type}/${project.slug}`}
+                externalUrl={`https://modrinth.com/${encodeURIComponent(project.project_type)}/${encodeURIComponent(project.slug)}`}
                 externalLabel="Modrinth"
                 installLabel="Install"
                 onInstall={() => void handleOneClickInstall(project)}
@@ -1238,7 +1238,7 @@ export function ModrinthBrowser({
 
               <div className="flex items-center gap-2">
                 <a
-                  href={`https://modrinth.com/${selectedProject.project_type}/${selectedProject.slug}`}
+                  href={`https://modrinth.com/${encodeURIComponent(selectedProject.project_type)}/${encodeURIComponent(selectedProject.slug)}`}
                   target="_blank"
                   rel="noreferrer"
                   className="inline-flex items-center gap-1 rounded-md border border-input bg-background px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"

@@ -45,6 +45,7 @@ import {
 import { PluginCard, PluginEmptyState, PluginGridSkeleton } from './plugin-card';
 import { useModal } from './ui/modal';
 import { useInstalledMods } from '../lib/use-installed-mods';
+import { safeExternalUrl } from '../lib/external-url';
 import { usePermissions } from '../lib/auth';
 import { useCurseForgeSettings } from '../lib/curseforge';
 import { CurseForgeSettings } from './curseforge-settings';
@@ -891,7 +892,7 @@ export function CurseForgeBrowser({
                     : undefined
                 }
                 downloads={mod.downloadCount || 0}
-                externalUrl={mod.links?.websiteUrl || `https://curseforge.com/minecraft/mc-mods/${mod.slug}`}
+                externalUrl={safeExternalUrl(mod.links?.websiteUrl) ?? `https://curseforge.com/minecraft/mc-mods/${encodeURIComponent(mod.slug)}`}
                 externalLabel="CurseForge"
                 installLabel="Install Latest"
                 installDisabled={isInstalled}
