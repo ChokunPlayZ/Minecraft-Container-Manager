@@ -708,6 +708,7 @@ export function CurseForgeBrowser({
           modTitle={updatePrompt.projectTitle}
           installedJar={updatePrompt.existingMod.file}
           newJar={updatePrompt.targetFilename}
+          isInstalling={installingId !== null}
           onConfirmDeleteAndInstall={() =>
             executeInstall(
               updatePrompt.targetUrl,
