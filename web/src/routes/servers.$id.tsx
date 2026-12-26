@@ -666,7 +666,7 @@ function ServerDetail({ id }: { id: string }) {
           )}
 
           {effectiveTab === 'mods' && (
-            <ModsPanel key={server.id} server={server} />
+            <ModsPanel key={server.id} server={server} onServerChanged={loadServer} />
           )}
 
           {effectiveTab === 'backups' && (

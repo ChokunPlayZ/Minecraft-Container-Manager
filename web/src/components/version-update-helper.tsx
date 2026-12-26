@@ -41,6 +41,8 @@ interface VersionUpdateHelperProps {
   installedMods: Mod[];
   /** Resolves to the reloaded mod list, or nothing when it could not be loaded. */
   onRefreshInstalled?: () => void | Promise<Mod[] | void>;
+  /** Reloads the server record after an install, which can change it even when it fails. */
+  onServerChanged?: () => void | Promise<void>;
   onNavigateToSettings?: () => void;
 }
 
@@ -54,6 +56,7 @@ export function VersionUpdateHelper({
   server,
   installedMods,
   onRefreshInstalled,
+  onServerChanged,
   onNavigateToSettings,
 }: VersionUpdateHelperProps) {
   const { confirm, dialog } = useModal();
@@ -157,6 +160,15 @@ export function VersionUpdateHelper({
       ? scanResult.report
       : null;
   useEffect(()=>{setPickerMod(null);},[reportScope]);
+
+  async function installServerVersion(version: string, build: string) {
+    try {
+      await api.installServer(server.id, { version, build });
+    } finally {
+      // The backend saves the new version before the download that can still fail.
+      void onServerChanged?.();
+    }
+  }
 
   // Re-check after this component changed mods or software. The report is stored
   // against the reloaded mod list so it stays visible once that list arrives.
@@ -356,7 +368,7 @@ export function VersionUpdateHelper({
       setOneClickStage(`3/3: Upgrading ${server.server_type} server software to MC ${v}...`);
       const builds = await api.jarBuilds(server.server_type, v);
       const latestBuild = sortServerBuilds(builds)[0]?.build ?? '';
-      await api.installServer(server.id, { version: v, build: latestBuild });
+      await installServerVersion(v, latestBuild);
       setUpgraded({ serverId: server.id, from: server.version, to: v });
 
       setServerUpgradeSuccess(
@@ -432,7 +444,7 @@ export function VersionUpdateHelper({
       // Find latest build for target version
       const builds = await api.jarBuilds(server.server_type, v);
       const latestBuild = sortServerBuilds(builds)[0]?.build ?? '';
-      await api.installServer(server.id, { version: v, build: latestBuild });
+      await installServerVersion(v, latestBuild);
       setUpgraded({ serverId: server.id, from: server.version, to: v });
       setServerUpgradeSuccess(
         `Server jar upgraded to ${server.server_type} ${v}${latestBuild ? ` (build ${latestBuild})` : ''}! Restart the server to run the new version.`,

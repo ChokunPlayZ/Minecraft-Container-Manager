@@ -2,7 +2,7 @@ import { renderWithAdmin as render } from '../src/test/auth';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { api } from '../src/api/client';
+import { api, ApiError } from '../src/api/client';
 import type { Server, ServerDNSResponse, ServerStatus } from '../src/api/types';
 import { ServerDetailRoute } from '../src/routes/servers.$id';
 
@@ -147,5 +147,42 @@ describe('switching between servers', () => {
     await heading('Beta');
     await act(async () => pending.resolve());
     expect(route.navigate).not.toHaveBeenCalled();
+  });
+});
+
+describe('upgrading from the mods tab', () => {
+  it.each([
+    ['succeeds', () => Promise.resolve({} as never), /successfully upgraded to paper 1\.22/i],
+    ['fails after saving the version', () => Promise.reject(new ApiError(500, 'internal', 'Download failed')), /Download failed/],
+  ])('reloads the server record when the install %s, without resetting the panel', async (_, install, outcome) => {
+    vi.spyOn(api, 'mods').mockResolvedValue({ type: 'plugins', items: [] });
+    vi.spyOn(api, 'getInstalledModpack').mockResolvedValue({ installed: false } as never);
+    vi.spyOn(api, 'checkModUpdates').mockResolvedValue({ updates: {} } as never);
+    vi.spyOn(api, 'jarVersions').mockResolvedValue([{ name: '1.22' }, { name: '1.21.4' }]);
+    vi.spyOn(api, 'checkVersionUpgradeCompatibility').mockResolvedValue({
+      current_version: '1.21.4', target_version: '1.22', server_type: 'paper', total_mods: 0, compatible_count: 0,
+      update_count: 0, not_available_count: 0, untracked_count: 0, ready_to_update: true,
+      last_checked: '2026-01-01T00:00:00Z', mods: {},
+    });
+    vi.spyOn(api, 'createBackup').mockResolvedValue({} as never);
+    vi.spyOn(api, 'jarBuilds').mockResolvedValue([]);
+    vi.spyOn(api, 'installServer').mockImplementation(() => {
+      replies.a = Promise.resolve({ ...alpha, version: '1.22' });
+      return install();
+    });
+    const user = userEvent.setup();
+    open();
+    await heading('Alpha');
+    await user.click(screen.getByRole('tab', { name: /Mods|Plugins/ }));
+    await user.click(await screen.findByRole('button', { name: /Version Update Helper/ }));
+    const check = screen.getByRole('button', { name: /Check Compatibility Now/i });
+    await waitFor(() => expect(check).toBeEnabled());
+    await user.click(check);
+    await user.click(await screen.findByRole('button', { name: /Upgrade server & mods to MC/i }));
+    await user.click(await screen.findByRole('button', { name: /^Upgrade server & mods$/i }));
+
+    await waitFor(() => expect(api.getServer).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Target Minecraft version' })).toHaveTextContent('MC 1.22 (Current)'));
+    expect(await screen.findByText(outcome)).toBeInTheDocument();
   });
 });

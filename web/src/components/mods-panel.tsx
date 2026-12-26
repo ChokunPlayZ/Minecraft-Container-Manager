@@ -62,7 +62,7 @@ function InstalledModIcon({ name, src }: { name: string; src?: string }) {
   );
 }
 
-export function ModsPanel({ server }: { server: Server }) {
+export function ModsPanel({ server, onServerChanged }: { server: Server; onServerChanged?: () => void | Promise<void> }) {
   const can = usePermissions();
   const [activeTab, setActiveTab] = useState<'installed' | 'modpacks' | 'updates' | 'version-helper' | 'browse'>('installed');
   const [items, setItems] = useState<Mod[]>([]);
@@ -1158,6 +1158,7 @@ export function ModsPanel({ server }: { server: Server }) {
             server={server}
             installedMods={items}
             onRefreshInstalled={() => load(true)}
+            onServerChanged={onServerChanged}
           />
         )}
 
