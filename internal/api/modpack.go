@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mcm-panel/mcm/internal/outbound"
 	"github.com/mcm-panel/mcm/internal/servers"
 	"github.com/mcm-panel/mcm/internal/storage"
 )
@@ -102,9 +103,10 @@ func (s *Server) handleInspectModpack(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tmpFile, err := downloadURLToTemp(r.Context(), in.URL)
+	tmpFile, err := downloadURLToTemp(r.Context(), s.proxy.DownloadClient(), in.URL)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "download_failed", fmt.Sprintf("failed to fetch modpack: %v", err))
+		status, code, message := s.modpackDownloadErr(err)
+		writeError(w, status, code, "failed to fetch modpack: "+message)
 		return
 	}
 	defer func() {
@@ -190,6 +192,10 @@ func (s *Server) handleInstallModpack(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusBadRequest, "invalid_modpack", err.Error())
 				return
 			}
+			if errors.Is(err, outbound.ErrBlockedAddress) {
+				writeError(w, http.StatusBadRequest, "blocked_address", "the modpack lists a blocked download: "+outbound.ErrBlockedAddress.Error())
+				return
+			}
 			s.writeServerErr(w, err)
 			return
 		}
@@ -235,18 +241,19 @@ func (s *Server) handleInstallModpack(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	tmpPath, err := downloadURLToTempWithProgress(r.Context(), in.URL, onDlProgress)
+	tmpPath, err := downloadURLToTempWithProgress(r.Context(), s.proxy.DownloadClient(), in.URL, onDlProgress)
 	if err != nil {
+		status, code, message := s.modpackDownloadErr(err)
 		s.servers.SetTaskProgress(serverID, servers.TaskProgress{
 			Operation:  "modpack_install",
 			Stage:      "failed",
 			StageTitle: "Download Failed",
 			StageIndex: 1,
 			StageTotal: 4,
-			Error:      err.Error(),
-			Message:    err.Error(),
+			Error:      message,
+			Message:    message,
 		})
-		writeError(w, http.StatusBadGateway, "download_failed", fmt.Sprintf("failed to download modpack archive: %v", err))
+		writeError(w, status, code, "failed to download modpack archive: "+message)
 		return
 	}
 	defer func() {
@@ -276,6 +283,10 @@ func (s *Server) handleInstallModpack(w http.ResponseWriter, r *http.Request) {
 		}
 		if errors.Is(err, servers.ErrInvalidModpack) || errors.Is(err, servers.ErrInvalidArchive) {
 			writeError(w, http.StatusBadRequest, "invalid_modpack", err.Error())
+			return
+		}
+		if errors.Is(err, outbound.ErrBlockedAddress) {
+			writeError(w, http.StatusBadRequest, "blocked_address", "the modpack lists a blocked download: "+outbound.ErrBlockedAddress.Error())
 			return
 		}
 		s.writeServerErr(w, err)
@@ -322,11 +333,33 @@ func (pw *progressWriter) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-func downloadURLToTemp(ctx context.Context, rawURL string) (string, error) {
-	return downloadURLToTempWithProgress(ctx, rawURL, nil)
+var errModpackUnreachable = errors.New("couldn't download from that URL")
+
+type modpackStatusError struct{ status int }
+
+func (e *modpackStatusError) Error() string { return fmt.Sprintf("status %d", e.status) }
+
+// modpackDownloadErr logs a failed archive download and maps it to a response.
+// Transport errors stay in the log: they would let a caller probe the network.
+func (s *Server) modpackDownloadErr(err error) (int, string, string) {
+	if s.logger != nil {
+		s.logger.Printf("modpack download failed: %v", err)
+	}
+	var statusErr *modpackStatusError
+	switch {
+	case errors.Is(err, outbound.ErrBlockedAddress):
+		return http.StatusBadRequest, "blocked_address", outbound.ErrBlockedAddress.Error()
+	case errors.As(err, &statusErr):
+		return http.StatusBadGateway, "download_failed", statusErr.Error()
+	}
+	return http.StatusBadGateway, "download_failed", errModpackUnreachable.Error()
 }
 
-func downloadURLToTempWithProgress(ctx context.Context, rawURL string, onProgress func(written, total int64)) (string, error) {
+func downloadURLToTemp(ctx context.Context, client *http.Client, rawURL string) (string, error) {
+	return downloadURLToTempWithProgress(ctx, client, rawURL, nil)
+}
+
+func downloadURLToTempWithProgress(ctx context.Context, client *http.Client, rawURL string, onProgress func(written, total int64)) (string, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
 		return "", errors.New("invalid URL")
@@ -338,15 +371,16 @@ func downloadURLToTempWithProgress(ctx context.Context, rawURL string, onProgres
 	}
 	req.Header.Set("User-Agent", "mcm-panel/1.0 (https://github.com/mcm-panel/mcm)")
 
-	client := &http.Client{Timeout: 120 * time.Second}
+	client.Timeout = 120 * time.Second
+	client.CheckRedirect = nil
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("%w: %w", errModpackUnreachable, outbound.Detail(err))
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("status %d", resp.StatusCode)
+		return "", &modpackStatusError{resp.StatusCode}
 	}
 
 	tmpFile, err := os.CreateTemp("", "mcm_modpack_dl_*.zip")

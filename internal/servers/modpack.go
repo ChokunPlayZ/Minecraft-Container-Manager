@@ -770,7 +770,7 @@ func (s *Store) InstallModpack(ctx context.Context, serverID string, archivePath
 			}
 		}
 
-		client := &http.Client{Timeout: 90 * time.Second}
+		client := s.downloadClient(90 * time.Second)
 		var wg sync.WaitGroup
 		var downloadErr error
 		var errMu sync.Mutex
@@ -1005,7 +1005,7 @@ func (s *Store) InstallModpack(ctx context.Context, serverID string, archivePath
 		}
 		close(cfCh)
 
-		client := &http.Client{Timeout: 90 * time.Second}
+		client := s.downloadClient(90 * time.Second)
 		var wg sync.WaitGroup
 		var cfErr error
 		var cfErrMu sync.Mutex
@@ -1395,7 +1395,7 @@ func downloadToFile(ctx context.Context, client *http.Client, rawURL, destPath s
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return downloadError(err)
 	}
 	defer resp.Body.Close()
 

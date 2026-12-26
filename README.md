@@ -183,6 +183,7 @@ Compose, or who use macOS.
 
 ### 📦 Modpack Management Engine
 - **Modrinth & CurseForge Integration**: Browse, search, and 1-click install popular modpacks directly from Modrinth and CurseForge catalogs.
+- **Modpack URLs**: A modpack URL must be public (see **Remote Download** under the file manager). Upload archives that are hosted on your own network.
 - **Deep Modpack Inspection**: Automatically detects Minecraft version, mod loader, loader build, and recommended Java runtime before installation.
 - **Asynchronous Task Progress Tracking**: Live task progress monitoring (SSE stream and polling) for modpack downloads, extraction, and archiving.
 - **Client-Only Mod Sanitization**: Automatically scans and strips client-only mods (e.g. shaders, GUI optimizations, client audio mods) from server-side installations.
@@ -320,6 +321,12 @@ The authenticated API exposes `GET`/`PUT /api/notifications/discord` and `POST /
 - **Inline Text Editor**: Edit configuration files (`yml`, `json`, `properties`, `toml`, `txt`) directly in the browser.
 - **Archive Operations**: Create zip archives and extract zip files in place.
 - **Remote Download**: Fetch remote files or datapacks directly from an external URL.
+  URL downloads (files, mods/plugins and modpacks, including the files a modpack
+  lists) only reach public internet addresses. LAN, loopback, link-local and CGNAT
+  (`100.64.0.0/10`, which Tailscale uses) URLs are refused, including through
+  redirects and DNS names; upload the file instead. `HTTP_PROXY`, `HTTPS_PROXY`
+  and `NO_PROXY` still apply. With a proxy, the panel host must be able to resolve
+  the download's hostname.
 
 ### 🌐 SRV DNS Routing & Port Management
 - **RFC 2782 DNS SRV Management**: Automatically registers, updates, and removes `_minecraft._tcp` SRV records via Cloudflare, Porkbun, DigitalOcean, or Amazon Route 53.

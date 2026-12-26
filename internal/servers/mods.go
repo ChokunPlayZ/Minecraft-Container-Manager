@@ -650,7 +650,7 @@ func (s *Store) ReplaceModFromURL(ctx context.Context, id, filename, downloadURL
 		return Mod{}, err
 	}
 	req.Header.Set("User-Agent", "mcm-panel/1.0")
-	client := *s.getProxy().Client()
+	client := s.getProxy().DownloadClient()
 	if u.Scheme == "https" && u.Host == "api.spiget.org" && spigetVersionDownloadPath.MatchString(u.Path) {
 		// Spiget hands off version-specific downloads to SpigotMC. The
 		// catalog client keeps redirects disabled for credentialed requests.
@@ -668,7 +668,7 @@ func (s *Store) ReplaceModFromURL(ctx context.Context, id, filename, downloadURL
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return Mod{}, ErrDownloadFailed
+		return Mod{}, downloadError(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

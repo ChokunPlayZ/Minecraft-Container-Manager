@@ -6,9 +6,11 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"github.com/mcm-panel/mcm/internal/outbound"
 	"github.com/mcm-panel/mcm/internal/storage"
 	"io"
 	"io/fs"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -412,6 +414,29 @@ func (s *Store) UnzipContext(ctx context.Context, id, archive, dest string) (int
 	}
 	return count, nil
 }
+
+// downloadClient returns the guarded client for a user-influenced URL,
+// following redirects as usual.
+func (s *Store) downloadClient(timeout time.Duration) *http.Client {
+	client := s.getProxy().DownloadClient()
+	client.Timeout = timeout
+	client.CheckRedirect = nil
+	return client
+}
+
+// downloadError logs a failed request and returns an error that is safe to show
+// to API clients: transport errors would let them probe the network.
+func downloadError(err error) error {
+	log.Printf("[servers] download failed: %v", outbound.Detail(err))
+	switch {
+	case errors.Is(err, outbound.ErrBlockedAddress):
+		return fmt.Errorf("%w: %w", ErrDownloadFailed, outbound.ErrBlockedAddress)
+	case errors.Is(err, context.Canceled):
+		return fmt.Errorf("%w: %w", ErrDownloadFailed, context.Canceled)
+	}
+	return ErrDownloadFailed
+}
+
 func (s *Store) DownloadFromURL(id, urlStr, dir, name string) (FileEntry, error) {
 	unlock := s.lockWorld(id, false)
 	defer unlock()
@@ -430,10 +455,9 @@ func (s *Store) DownloadFromURL(id, urlStr, dir, name string) (FileEntry, error)
 		return FileEntry{}, err
 	}
 	root.Close()
-	client := &http.Client{Timeout: 60 * time.Second}
-	resp, err := client.Get(urlStr)
+	resp, err := s.downloadClient(60 * time.Second).Get(urlStr)
 	if err != nil {
-		return FileEntry{}, ErrDownloadFailed
+		return FileEntry{}, downloadError(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

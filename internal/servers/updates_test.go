@@ -556,6 +556,7 @@ func TestBatchUpdateModsCurrentVersion(t *testing.T) {
 	}
 
 	// 1. Successful BatchUpdateMods
+	allowLoopbackDownloads(st)
 	res, err := st.BatchUpdateMods(ctx, serverID, nil)
 	if err != nil {
 		t.Fatalf("BatchUpdateMods failed: %v", err)

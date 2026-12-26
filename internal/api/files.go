@@ -9,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/mcm-panel/mcm/internal/outbound"
 	"github.com/mcm-panel/mcm/internal/servers"
 	"github.com/mcm-panel/mcm/internal/storage"
 )
@@ -187,6 +188,10 @@ func (s *Server) handleDownloadFromURL(w http.ResponseWriter, r *http.Request) {
 	}
 	entry, err := s.servers.DownloadFromURL(r.PathValue("id"), in.URL, in.Dir, in.Name)
 	if err != nil {
+		if errors.Is(err, outbound.ErrBlockedAddress) {
+			writeError(w, http.StatusBadRequest, "blocked_address", outbound.ErrBlockedAddress.Error())
+			return
+		}
 		if errors.Is(err, servers.ErrDownloadFailed) {
 			writeError(w, http.StatusBadGateway, "download_failed",
 				"Couldn't download from that URL. Check the link and try again.")

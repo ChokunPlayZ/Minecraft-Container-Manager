@@ -189,6 +189,7 @@ func TestInstallModrinthModpackEndToEnd(t *testing.T) {
 	// Setup temporary store
 	store := newTestStore(t, "srv-modpack", StateStopped)
 	store.jars = fixtureJarResolver(t, jars.NewResolver())
+	allowLoopbackDownloads(store)
 	ctx := context.Background()
 	serverID := "srv-modpack"
 
