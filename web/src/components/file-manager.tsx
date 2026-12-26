@@ -456,9 +456,17 @@ export function FileManager({ server, onNBTDirtyChange }: { server: Server; onNB
   }
 
   async function handleRename(entry: FileEntry) {
+    // A save in flight under the old path would recreate the old file.
+    if (editorBusy) return;
     const name = await prompt(`Rename "${entry.name}" to:`, entry.name, { title: 'Rename item', confirmLabel: 'Rename' });
     if (!name || name.trim() === entry.name) return;
-    await run(() => api.renameFile(server.id, joinPath(cwd, entry.name), name.trim()));
+    const from = joinPath(cwd, entry.name);
+    const to = joinPath(cwd, name.trim());
+    await run(async () => {
+      await api.renameFile(server.id, from, name.trim());
+      // Keep an open file, or one inside a renamed folder, saving to where it went.
+      setEditorPath((path) => path === from || path?.startsWith(`${from}/`) ? `${to}${path.slice(from.length)}` : path);
+    });
   }
 
   async function handleDelete(entry: FileEntry) {
@@ -850,7 +858,7 @@ export function FileManager({ server, onNBTDirtyChange }: { server: Server; onNB
                         <Archive className="h-4 w-4" />
                       </Button>
                     )}
-                    <Button variant="ghost" size="icon" title="Rename" aria-label="Rename" disabled={!canWrite || busy} onClick={() => void handleRename(e)}>
+                    <Button variant="ghost" size="icon" title="Rename" aria-label="Rename" disabled={!canWrite || busy || editorBusy} onClick={() => void handleRename(e)}>
                       <TextCursorInput className="h-4 w-4" />
                     </Button>
                     <Button
@@ -882,7 +890,7 @@ export function FileManager({ server, onNBTDirtyChange }: { server: Server; onNB
                   {!e.is_directory && e.name.toLowerCase().endsWith('.zip') ?
                     <ContextMenuItem disabled={!canWrite || busy} onSelect={() => void handleUnzip(e)}><Layers />Unzip archive</ContextMenuItem> :
                     <ContextMenuItem disabled={!canWrite || busy} onSelect={() => void handleArchive(e)}><Archive />Archive as zip</ContextMenuItem>}
-                  <ContextMenuItem disabled={!canWrite || busy} onSelect={() => void handleRename(e)}><TextCursorInput />Rename</ContextMenuItem>
+                  <ContextMenuItem disabled={!canWrite || busy || editorBusy} onSelect={() => void handleRename(e)}><TextCursorInput />Rename</ContextMenuItem>
                   <ContextMenuSeparator />
                   <ContextMenuItem className="text-destructive focus:text-destructive" disabled={!canDelete || busy || editorBusy} onSelect={() => void handleDelete(e)}><Trash2 />Delete</ContextMenuItem>
                   </>}

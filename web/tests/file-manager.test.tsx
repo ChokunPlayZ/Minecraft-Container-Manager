@@ -568,3 +568,55 @@ describe('FileManager Go up', () => {
     expect(api.listFiles).toHaveBeenLastCalledWith(server.id, 'world');
   });
 });
+
+describe('FileManager renaming the open file', () => {
+  async function renameTo(user: ReturnType<typeof userEvent.setup>, row: string, next: string) {
+    await user.click(within(screen.getByLabelText(row, { selector: 'div' })).getByRole('button', { name: 'Rename' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Rename item' });
+    const input = within(dialog).getByRole('textbox');
+    await user.clear(input);
+    await user.type(input, next);
+    await user.click(within(dialog).getByRole('button', { name: 'Rename' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  }
+
+  it.each([
+    ['the file itself', 'config.yml', 'new.yml', 'plugins/new.yml'],
+    ['a parent folder', 'plugins', 'addons', 'addons/config.yml'],
+  ])('saves unsaved edits to the new path after renaming %s', async (_label, row, next, expected) => {
+    vi.mocked(api.listFiles).mockImplementation((_id, path) => Promise.resolve(path === 'plugins'
+      ? { path, entries: [entry] }
+      : { path: '', entries: [folder('plugins')] }));
+    vi.spyOn(api, 'renameFile').mockResolvedValue(entry);
+    const write = vi.spyOn(api, 'writeFileContent').mockResolvedValue(snapshot('edited', 'next'));
+    const user = userEvent.setup();
+    render(<FileManager server={server} />);
+    await user.click(await screen.findByRole('button', { name: 'plugins' }));
+    await user.click(await screen.findByRole('button', { name: 'config.yml' }));
+    const editor = screen.getByRole('textbox', { name: 'File content' });
+    await waitFor(() => expect(editor).toBeEnabled());
+    await user.clear(editor);
+    await user.type(editor, 'edited');
+    if (row === 'plugins') await user.click(screen.getByRole('button', { name: 'server root' }));
+    await screen.findByLabelText(row, { selector: 'div' });
+    await renameTo(user, row, next);
+    expect(editor).toHaveValue('edited');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(write).toHaveBeenCalledWith(server.id, expected, 'edited', 'opened');
+  });
+
+  it('keeps the old path when the rename fails, and blocks renaming during a save', async () => {
+    vi.spyOn(api, 'renameFile').mockRejectedValue(new ApiError(409, 'conflict', 'already exists'));
+    const write = vi.spyOn(api, 'writeFileContent').mockReturnValue(new Promise(() => {}));
+    const user = userEvent.setup();
+    render(<FileManager server={server} />);
+    await user.click(await screen.findByRole('button', { name: 'config.yml' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
+    await renameTo(user, 'config.yml', 'taken.yml');
+    expect(await screen.findByRole('alert')).toHaveTextContent('already exists');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(write).toHaveBeenCalledWith(server.id, 'config.yml', expect.any(String), 'opened');
+    expect(screen.getByRole('button', { name: 'Rename' })).toBeDisabled();
+  });
+});
