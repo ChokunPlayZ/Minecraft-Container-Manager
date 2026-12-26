@@ -1,3 +1,6 @@
+import { isMap, isScalar, isSeq, parse as parseYamlValue, parseDocument, type Pair, type YAMLMap } from 'yaml';
+import { parse as parseToml } from 'smol-toml';
+
 export interface ProxyBackendServer {
   name: string;
   address: string;
@@ -95,321 +98,701 @@ export function generateForwardingSecret(): string {
   return Math.random().toString(36).substring(2) + Math.random().toString(36).substring(2);
 }
 
+/** The file cannot be read or edited safely by the form; it has to be edited as raw text. */
+export class ProxyConfigError extends Error {}
+
+// Both formats are edited by splicing new text into the original document, so
+// that comments, unknown keys, ordering and formatting survive byte for byte.
+
+interface Span {
+  start: number;
+  end: number;
+}
+
+function splice(text: string, start: number, end: number, replacement: string): string {
+  return text.slice(0, start) + replacement + text.slice(end);
+}
+
+function newline(text: string): string {
+  return text.includes('\r\n') ? '\r\n' : '\n';
+}
+
+function lineStart(text: string, pos: number): number {
+  return pos === 0 ? 0 : text.lastIndexOf('\n', pos - 1) + 1;
+}
+
+/** Position just past the line break that ends the line holding `pos`. */
+function lineEnd(text: string, pos: number): number {
+  if (pos > 0 && text[pos - 1] === '\n') return pos;
+  const next = text.indexOf('\n', pos);
+  return next < 0 ? text.length : next + 1;
+}
+
+function insertLines(text: string, pos: number, lines: string[]): string {
+  const eol = newline(text);
+  const lead = pos > 0 && text[pos - 1] !== '\n' ? eol : '';
+  return splice(text, pos, pos, lead + lines.join(eol) + eol);
+}
+
+function skipComment(text: string, pos: number): number {
+  const next = text.indexOf('\n', pos);
+  return next < 0 ? text.length : next + 1;
+}
+
+/** Skips whitespace, line breaks and `#` comments. */
+function skipBlank(text: string, pos: number): number {
+  for (;;) {
+    while (pos < text.length && ' \t\r\n'.includes(text[pos])) pos += 1;
+    if (text[pos] !== '#') return pos;
+    pos = skipComment(text, pos);
+  }
+}
+
+/** Removes one entry of a bracketed, comma separated list, keeping the rest as written. */
+function removeListItem(text: string, item: Span): string {
+  let { start, end } = item;
+  const comma = skipBlank(text, end);
+  const hasComma = text[comma] === ',';
+  if (hasComma) end = comma + 1;
+  const first = lineStart(text, start);
+  const last = lineEnd(text, end);
+  if (!text.slice(first, start).trim() && /^\s*(#.*)?\s*$/.test(text.slice(end, last))) {
+    return splice(text, first, last, '');
+  }
+  if (hasComma) {
+    while (text[end] === ' ' || text[end] === '\t') end += 1;
+  } else {
+    const before = /,[ \t]*$/.exec(text.slice(0, start));
+    if (before) start = before.index;
+  }
+  return splice(text, start, end, '');
+}
+
+interface ListSpan extends Span {
+  items: (Span & { value: string })[];
+}
+
+function appendListItem(text: string, list: ListSpan, literal: string): string {
+  const last = list.items[list.items.length - 1];
+  if (!last) return splice(text, list.start + 1, list.start + 1, literal);
+  const comma = skipBlank(text, last.end);
+  const hasComma = text[comma] === ',';
+  const indent = text.slice(lineStart(text, last.start), last.start);
+  const next = lineEnd(text, hasComma ? comma : last.end);
+  if (!indent.trim() && next < list.end) {
+    let out = splice(text, next, next, `${indent}${literal}${hasComma ? ',' : ''}${newline(text)}`);
+    if (!hasComma) out = splice(out, last.end, last.end, ',');
+    return out;
+  }
+  return hasComma
+    ? splice(text, comma + 1, comma + 1, ` ${literal},`)
+    : splice(text, last.end, last.end, `, ${literal}`);
+}
+
+/**
+ * Marks the entries that can stay where they are on the way to `next`; the
+ * others are removed and whatever is then missing is appended.
+ */
+function keptEntries(current: string[], next: string[]): boolean[] {
+  let matched = 0;
+  return current.map((value) => {
+    if (value !== next[matched]) return false;
+    matched += 1;
+    return true;
+  });
+}
+
+/** Changes a bracketed list to hold `next`. `locate` re-reads it after every splice. */
+function editList(
+  text: string,
+  locate: (source: string) => ListSpan,
+  next: string[],
+  literal: (value: string) => string,
+): string {
+  for (;;) {
+    const { items } = locate(text);
+    const gone = keptEntries(items.map((item) => item.value), next).lastIndexOf(false);
+    if (gone < 0) break;
+    text = removeListItem(text, items[gone]);
+  }
+  for (const value of next.slice(locate(text).items.length)) {
+    text = appendListItem(text, locate(text), literal(value));
+  }
+  return text;
+}
+
+function sameList(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((value, i) => value === b[i]);
+}
+
+function assertUniqueNames(servers: ProxyBackendServer[]): void {
+  if (new Set(servers.map((s) => s.name)).size !== servers.length) {
+    throw new ProxyConfigError('Backend server names must be unique.');
+  }
+}
+
+// --- TOML -------------------------------------------------------------------
+// smol-toml validates the document; this scanner only has to find where things
+// are inside a document already known to be valid.
+
+interface TomlEntry {
+  table: string[];
+  path: string[];
+  value: Span;
+  line: Span;
+}
+
+function skipTomlString(text: string, pos: number): number {
+  const quote = text[pos];
+  const triple = text.startsWith(quote.repeat(3), pos);
+  const close = triple ? quote.repeat(3) : quote;
+  pos += close.length;
+  while (pos < text.length && !text.startsWith(close, pos)) {
+    pos += quote === '"' && text[pos] === '\\' ? 2 : 1;
+  }
+  pos += close.length;
+  // Up to two quotes may directly precede a multi-line terminator.
+  while (triple && text[pos] === quote) pos += 1;
+  return pos;
+}
+
+function skipTomlValue(text: string, pos: number): number {
+  if (text[pos] === '"' || text[pos] === "'") return skipTomlString(text, pos);
+  if (text[pos] === '[' || text[pos] === '{') {
+    let depth = 0;
+    do {
+      const char = text[pos];
+      if (char === '"' || char === "'") {
+        pos = skipTomlString(text, pos);
+        continue;
+      }
+      if (char === '#') {
+        pos = skipComment(text, pos);
+        continue;
+      }
+      if (char === '[' || char === '{') depth += 1;
+      if (char === ']' || char === '}') depth -= 1;
+      pos += 1;
+    } while (depth > 0 && pos < text.length);
+    return pos;
+  }
+  while (pos < text.length && !'\r\n#,]}'.includes(text[pos])) pos += 1;
+  while (text[pos - 1] === ' ' || text[pos - 1] === '\t') pos -= 1;
+  return pos;
+}
+
+function readTomlKey(text: string, pos: number): { path: string[]; end: number } {
+  const path: string[] = [];
+  for (;;) {
+    while (text[pos] === ' ' || text[pos] === '\t') pos += 1;
+    if (text[pos] === '"' || text[pos] === "'") {
+      const end = skipTomlString(text, pos);
+      path.push(String(parseToml(`k=${text.slice(pos, end)}`).k));
+      pos = end;
+    } else {
+      const bare = /^[A-Za-z0-9_-]+/.exec(text.slice(pos))?.[0];
+      if (!bare) throw new ProxyConfigError('Unsupported TOML key.');
+      path.push(bare);
+      pos += bare.length;
+    }
+    while (text[pos] === ' ' || text[pos] === '\t') pos += 1;
+    if (text[pos] !== '.') return { path, end: pos };
+    pos += 1;
+  }
+}
+
+function scanToml(text: string) {
+  const entries: TomlEntry[] = [];
+  const tables: { path: string[]; line: Span }[] = [];
+  let table: string[] = [];
+  let pos = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+  while ((pos = skipBlank(text, pos)) < text.length) {
+    const start = lineStart(text, pos);
+    if (text[pos] === '[') {
+      const brackets = text[pos + 1] === '[' ? 2 : 1;
+      const key = readTomlKey(text, pos + brackets);
+      table = key.path;
+      pos = key.end + brackets;
+      tables.push({ path: table, line: { start, end: lineEnd(text, pos) } });
+      continue;
+    }
+    const key = readTomlKey(text, pos);
+    const valueStart = skipBlank(text, key.end + 1);
+    pos = skipTomlValue(text, valueStart);
+    entries.push({
+      table,
+      path: [...table, ...key.path],
+      value: { start: valueStart, end: pos },
+      line: { start, end: lineEnd(text, pos) },
+    });
+  }
+  return { entries, tables };
+}
+
+function tomlString(value: string, previous?: string): string {
+  const literal = previous?.startsWith("'") && !previous.startsWith("'''");
+  if (literal && !/['\p{Cc}]/u.test(value)) return `'${value}'`;
+  return JSON.stringify(value).replace(/\x7f/g, '\\u007F');
+}
+
+function tomlKey(key: string): string {
+  return /^[A-Za-z0-9_-]+$/.test(key) ? key : tomlString(key);
+}
+
+function setTomlValue(text: string, path: string[], literal: (previous?: string) => string): string {
+  const { entries, tables } = scanToml(text);
+  const found = entries.find((e) => sameList(e.path, path));
+  if (found) {
+    const { start, end } = found.value;
+    return splice(text, start, end, literal(text.slice(start, end)));
+  }
+  const parent = path.slice(0, -1);
+  const key = path[path.length - 1];
+  const assignment = `${tomlKey(key)} = ${literal()}`;
+  const siblings = entries.filter((e) => sameList(e.table, parent));
+  // Keep new backend servers above the `try` list.
+  const after = siblings.filter((e) => e.path[e.path.length - 1] !== 'try').pop();
+  if (after) return insertLines(text, after.line.end, [assignment]);
+  if (parent.length === 0) return insertLines(text, 0, [assignment]);
+  const header = tables.find((t) => sameList(t.path, parent));
+  if (header) return insertLines(text, header.line.end, [assignment]);
+  const dotted = entries.filter((e) => e.table.length === 0 && e.path[0] === parent[0]).pop();
+  if (dotted) return insertLines(text, dotted.line.end, [`${parent[0]}.${assignment}`]);
+  return insertLines(text, text.length, ['', `[${parent.join('.')}]`, assignment]);
+}
+
+function removeTomlEntry(text: string, path: string[]): string {
+  const found = scanToml(text).entries.find((e) => sameList(e.path, path));
+  return found ? splice(text, found.line.start, found.line.end, '') : text;
+}
+
+function tomlList(text: string, path: string[]): ListSpan {
+  const entry = scanToml(text).entries.find((e) => sameList(e.path, path));
+  if (!entry) throw new ProxyConfigError(`Could not locate ${path.join('.')}.`);
+  const { start, end } = entry.value;
+  const items: ListSpan['items'] = [];
+  let pos = skipBlank(text, start + 1);
+  while (pos < end - 1) {
+    const itemEnd = skipTomlValue(text, pos);
+    const value = String(parseToml(`v=${text.slice(pos, itemEnd)}`).v);
+    items.push({ start: pos, end: itemEnd, value });
+    pos = skipBlank(text, itemEnd);
+    if (text[pos] === ',') pos = skipBlank(text, pos + 1);
+  }
+  return { start, end, items };
+}
+
 /**
  * Parses Velocity's velocity.toml format into structured ProxyConfig.
  */
 export function parseVelocityToml(content: string): ProxyConfig {
-  const lines = content.split('\n');
-  const cfg: ProxyConfig = {
-    bind: '0.0.0.0:25577',
-    motd: 'A Velocity Proxy',
-    showMaxPlayers: 500,
-    onlineMode: true,
-    playerInfoForwardingMode: 'modern',
-    forwardingSecret: '',
+  let data: Record<string, unknown>;
+  try {
+    data = parseToml(content);
+  } catch (err) {
+    throw new ProxyConfigError(`velocity.toml is not valid TOML: ${(err as Error).message}`);
+  }
+
+  function read<T extends string | number | boolean>(key: string, fallback: T): T {
+    const value = data[key] ?? fallback;
+    if (typeof value !== typeof fallback) {
+      throw new ProxyConfigError(`velocity.toml: "${key}" must be a ${typeof fallback}.`);
+    }
+    return value as T;
+  }
+
+  const table = (data.servers ?? {}) as Record<string, unknown>;
+  const { entries } = scanToml(content);
+  if (typeof table !== 'object' || Array.isArray(table) || entries.some((e) => sameList(e.path, ['servers']))) {
+    throw new ProxyConfigError('velocity.toml: "servers" must be written as a [servers] table.');
+  }
+  const tryServers = table.try ?? [];
+  if (!Array.isArray(tryServers) || tryServers.some((name) => typeof name !== 'string')) {
+    throw new ProxyConfigError('velocity.toml: "servers.try" must be a list of server names.');
+  }
+  // Read the names in file order; object keys would sort numeric names first.
+  const servers = entries
+    .filter((e) => e.path.length === 2 && e.path[0] === 'servers' && e.path[1] !== 'try')
+    .map((e) => ({ name: e.path[1], address: table[e.path[1]] as string }));
+  if (
+    servers.length !== Object.keys(table).filter((key) => key !== 'try').length ||
+    servers.some((server) => typeof server.address !== 'string')
+  ) {
+    throw new ProxyConfigError('velocity.toml: every entry in [servers] must be a "host:port" string.');
+  }
+
+  const mode = read('player-info-forwarding-mode', 'modern').toLowerCase();
+  return {
+    bind: read('bind', '0.0.0.0:25577'),
+    motd: read('motd', 'A Velocity Proxy'),
+    showMaxPlayers: read('show-max-players', 500),
+    onlineMode: read('online-mode', true),
+    playerInfoForwardingMode:
+      mode === 'bungeeguard' || mode === 'legacy' || mode === 'none' ? mode : 'modern',
+    forwardingSecret: read('forwarding-secret', ''),
     forceDefaultServer: false,
-    servers: [],
-    tryServers: [],
+    servers,
+    tryServers: tryServers as string[],
   };
-
-  let currentSection = '';
-  let inTryBlock = false;
-
-  for (let i = 0; i < lines.length; i++) {
-    let line = lines[i].trim();
-    if (!line || line.startsWith('#')) continue;
-
-    // Remove inline comments if not inside quotes
-    if (line.includes('#') && !line.includes('"#')) {
-      const idx = line.indexOf('#');
-      line = line.substring(0, idx).trim();
-    }
-
-    if (line.startsWith('[') && line.endsWith(']')) {
-      currentSection = line.slice(1, -1).trim();
-      inTryBlock = false;
-      continue;
-    }
-
-    if (currentSection === '') {
-      if (line.startsWith('bind')) {
-        const val = extractTomlValue(line);
-        if (val) cfg.bind = val;
-      } else if (line.startsWith('motd')) {
-        const val = extractTomlValue(line);
-        if (val) cfg.motd = val;
-      } else if (line.startsWith('show-max-players')) {
-        const val = extractTomlValue(line);
-        if (val) cfg.showMaxPlayers = parseInt(val, 10) || 500;
-      } else if (line.startsWith('online-mode')) {
-        cfg.onlineMode = extractTomlValue(line) === 'true';
-      } else if (line.startsWith('player-info-forwarding-mode')) {
-        const val = extractTomlValue(line).toLowerCase();
-        if (val === 'modern' || val === 'bungeeguard' || val === 'legacy' || val === 'none') {
-          cfg.playerInfoForwardingMode = val;
-        }
-      } else if (line.startsWith('forwarding-secret')) {
-        cfg.forwardingSecret = extractTomlValue(line);
-      }
-    } else if (currentSection === 'servers') {
-      if (line.startsWith('try')) {
-        inTryBlock = true;
-        const inlineArray = extractTomlArray(line);
-        if (inlineArray.length > 0) {
-          cfg.tryServers = inlineArray;
-          if (line.includes(']')) inTryBlock = false;
-        }
-        continue;
-      }
-      if (inTryBlock) {
-        if (line.includes(']')) {
-          inTryBlock = false;
-          const cleaned = line.replace(']', '').trim();
-          if (cleaned) {
-            const v = cleaned.replace(/[",]/g, '').trim();
-            if (v) cfg.tryServers.push(v);
-          }
-        } else {
-          const v = line.replace(/[",]/g, '').trim();
-          if (v) cfg.tryServers.push(v);
-        }
-        continue;
-      }
-
-      // Key = "Value"
-      const eqIdx = line.indexOf('=');
-      if (eqIdx > 0) {
-        const key = line.substring(0, eqIdx).trim();
-        const val = extractTomlValue(line.substring(eqIdx + 1));
-        if (key && val && key !== 'try') {
-          cfg.servers.push({
-            name: key,
-            address: val,
-          });
-        }
-      }
-    }
-  }
-
-  return cfg;
-}
-
-function extractTomlValue(line: string): string {
-  const eq = line.indexOf('=');
-  const target = eq >= 0 ? line.substring(eq + 1).trim() : line.trim();
-  if ((target.startsWith('"') && target.endsWith('"')) || (target.startsWith("'") && target.endsWith("'"))) {
-    return target.slice(1, -1);
-  }
-  return target;
-}
-
-function extractTomlArray(line: string): string[] {
-  const start = line.indexOf('[');
-  const end = line.lastIndexOf(']');
-  if (start >= 0 && end > start) {
-    const raw = line.substring(start + 1, end).trim();
-    return raw
-      .split(',')
-      .map((s) => s.replace(/[ "']/g, '').trim())
-      .filter(Boolean);
-  }
-  return [];
 }
 
 /**
- * Serializes ProxyConfig into Velocity TOML format.
+ * Applies the values that differ from `original` to it, leaving the rest untouched.
  */
-export function serializeVelocityToml(cfg: ProxyConfig): string {
-  const tryArr = cfg.tryServers.map((s) => `  "${s}"`).join(',\n');
-  const tryBlock = cfg.tryServers.length > 0 ? `try = [\n${tryArr}\n]` : `try = []`;
+export function serializeVelocityToml(cfg: ProxyConfig, original = DEFAULT_VELOCITY_TOML): string {
+  const base = parseVelocityToml(original);
+  assertUniqueNames(cfg.servers);
+  if (cfg.servers.some((s) => s.name === 'try')) {
+    throw new ProxyConfigError('"try" is reserved and cannot be a server name.');
+  }
+  let text = original;
 
-  const serverEntries = cfg.servers
-    .map((s) => `  ${s.name} = "${s.address}"`)
-    .join('\n');
+  const strings = [
+    ['bind', 'bind'],
+    ['motd', 'motd'],
+    ['playerInfoForwardingMode', 'player-info-forwarding-mode'],
+    ['forwardingSecret', 'forwarding-secret'],
+  ] as const;
+  for (const [field, key] of strings) {
+    if (cfg[field] !== base[field]) {
+      text = setTomlValue(text, [key], (previous) => tomlString(cfg[field], previous));
+    }
+  }
+  if (cfg.showMaxPlayers !== base.showMaxPlayers) {
+    text = setTomlValue(text, ['show-max-players'], () => String(cfg.showMaxPlayers));
+  }
+  if (cfg.onlineMode !== base.onlineMode) {
+    text = setTomlValue(text, ['online-mode'], () => String(cfg.onlineMode));
+  }
 
-  return `# Velocity Proxy Configuration
-config-version = "2.7"
-bind = "${cfg.bind || '0.0.0.0:25577'}"
-motd = "${cfg.motd || 'A Velocity Proxy'}"
-show-max-players = ${cfg.showMaxPlayers || 500}
-online-mode = ${cfg.onlineMode}
-force-key-authentication = true
-player-info-forwarding-mode = "${cfg.playerInfoForwardingMode || 'modern'}"
-forwarding-secret = "${cfg.forwardingSecret || ''}"
+  for (const server of base.servers) {
+    if (!cfg.servers.some((s) => s.name === server.name)) {
+      text = removeTomlEntry(text, ['servers', server.name]);
+    }
+  }
+  for (const server of cfg.servers) {
+    if (base.servers.find((s) => s.name === server.name)?.address !== server.address) {
+      text = setTomlValue(text, ['servers', server.name], (previous) => tomlString(server.address, previous));
+    }
+  }
 
-# Registered backend servers
-# Containers within the panel network can be referenced as "mcm-<server-id>:25565"
-[servers]
-${serverEntries}
+  if (!sameList(cfg.tryServers, base.tryServers)) {
+    const path = ['servers', 'try'];
+    if (!scanToml(text).entries.some((e) => sameList(e.path, path))) {
+      text = setTomlValue(text, path, () => '[]');
+    }
+    text = editList(text, (source) => tomlList(source, path), cfg.tryServers, (value) => tomlString(value));
+  }
 
-# Priority fallback servers when players connect
-${tryBlock}
+  if (text !== original) parseVelocityToml(text);
+  return text;
+}
 
-[forced-hosts]
-`;
+// --- YAML -------------------------------------------------------------------
+// The `yaml` package supplies node positions. Its own stringifier reformats
+// documents, so changes are spliced into the source instead.
+
+/** BungeeCord reads YAML 1.1, where `yes`, `on` and friends are booleans. */
+const YAML_VERSION = { version: '1.1' } as const;
+
+interface RangedNode {
+  range?: [number, number, number] | null;
+  flow?: boolean;
+}
+
+function rangeOf(node: unknown): [number, number, number] {
+  const range = (node as RangedNode | null)?.range;
+  if (!range) throw new ProxyConfigError('config.yml has a structure the form cannot edit.');
+  return range;
+}
+
+/** End of the last character that belongs to a node, excluding trailing comments. */
+function endOf(node: unknown): number {
+  if ((isMap(node) || isSeq(node)) && !node.flow && node.items.length > 0) {
+    const last: unknown = node.items[node.items.length - 1];
+    if (isMap(node)) {
+      const pair = last as Pair;
+      const keyEnd = rangeOf(pair.key)[1];
+      return pair.value ? Math.max(keyEnd, endOf(pair.value)) : keyEnd;
+    }
+    return endOf(last);
+  }
+  const [start, end] = rangeOf(node);
+  return isScalar(node) && start === end ? 0 : end;
+}
+
+function findPair(map: unknown, key: string): Pair | undefined {
+  if (!isMap(map)) return undefined;
+  return map.items.find((pair) => isScalar(pair.key) && String(pair.key.value) === key) as Pair | undefined;
+}
+
+function loadYaml(content: string) {
+  const doc = parseDocument(content, YAML_VERSION);
+  if (doc.errors.length > 0) {
+    throw new ProxyConfigError(`config.yml is not valid YAML: ${doc.errors[0].message}`);
+  }
+  const unsupported = (what: string) => new ProxyConfigError(`config.yml: ${what}.`);
+  const isEmpty = (node: unknown) => node == null || (isScalar(node) && node.value === null);
+  const root = doc.contents;
+  if (!isEmpty(root) && !isMap(root)) throw unsupported('the top level must be a mapping');
+
+  const listeners = findPair(root, 'listeners');
+  let listener: YAMLMap | undefined;
+  if (listeners && !isEmpty(listeners.value)) {
+    const first: unknown = isSeq(listeners.value) ? listeners.value.items[0] : undefined;
+    if (!isMap(first)) throw unsupported('"listeners" must be a list of mappings');
+    listener = first;
+  }
+
+  const servers = findPair(root, 'servers');
+  if (servers && !isEmpty(servers.value)) {
+    if (!isMap(servers.value) || servers.value.items.some((pair) => !isScalar(pair.key) || !isMap(pair.value))) {
+      throw unsupported('"servers" must map each name to its settings');
+    }
+  }
+
+  const priorities = findPair(listener, 'priorities');
+  if (priorities && !isEmpty(priorities.value)) {
+    if (!isSeq(priorities.value) || !priorities.value.items.every((item) => isScalar(item))) {
+      throw unsupported('"priorities" must be a list of server names');
+    }
+  }
+
+  return { root: isMap(root) ? root : undefined, listener, servers, priorities };
+}
+
+function readYaml<T extends string | number | boolean>(map: unknown, key: string, fallback: T): T {
+  const node = findPair(map, key)?.value;
+  if (node == null || (isScalar(node) && node.value === null)) return fallback;
+  if (isScalar(node)) {
+    if (typeof fallback === 'string') return String(node.value) as T;
+    if (typeof node.value === typeof fallback) return node.value as T;
+  }
+  throw new ProxyConfigError(`config.yml: "${key}" must be a ${typeof fallback}.`);
 }
 
 /**
  * Parses BungeeCord / Waterfall config.yml into structured ProxyConfig.
  */
 export function parseBungeeYaml(content: string): ProxyConfig {
-  const lines = content.split('\n');
-  const cfg: ProxyConfig = {
-    bind: '0.0.0.0:25577',
-    motd: '&1A BungeeCord Proxy',
-    showMaxPlayers: 500,
-    onlineMode: true,
-    playerInfoForwardingMode: 'legacy',
+  const { root, listener, servers, priorities } = loadYaml(content);
+  return {
+    bind: readYaml(listener, 'host', '0.0.0.0:25577'),
+    motd: readYaml(listener, 'motd', '&1A BungeeCord Proxy'),
+    showMaxPlayers: readYaml(listener, 'max_players', 500),
+    onlineMode: readYaml(root, 'online_mode', true),
+    playerInfoForwardingMode: readYaml(root, 'ip_forward', false) ? 'legacy' : 'none',
     forwardingSecret: '',
-    forceDefaultServer: false,
-    servers: [],
-    tryServers: [],
+    forceDefaultServer: readYaml(listener, 'force_default_server', false),
+    servers: isMap(servers?.value)
+      ? servers.value.items.map((pair) => ({
+          name: String((pair.key as { value: unknown }).value),
+          address: readYaml(pair.value, 'address', ''),
+          motd: readYaml(pair.value, 'motd', ''),
+          restricted: readYaml(pair.value, 'restricted', false),
+        }))
+      : [],
+    tryServers: isSeq(priorities?.value)
+      ? priorities.value.items.map((item) => String((item as { value: unknown }).value))
+      : [],
   };
+}
 
-  let section: '' | 'servers' | 'listeners' | 'priorities' = '';
-  let currentServer: ProxyBackendServer | null = null;
+function yamlString(value: string, previous?: string, quote = false): string {
+  if (previous?.startsWith('"') || /[\p{Cc}\u2028\u2029]/u.test(value)) return JSON.stringify(value);
+  const plain =
+    !quote &&
+    !previous?.startsWith("'") &&
+    /^[A-Za-z0-9_./][A-Za-z0-9_./:-]*$/.test(value) &&
+    !value.endsWith(':') &&
+    parseYamlValue(value, YAML_VERSION) === value;
+  return plain ? value : `'${value.replace(/'/g, "''")}'`;
+}
 
-  for (let i = 0; i < lines.length; i++) {
-    const rawLine = lines[i];
-    const line = rawLine.trim();
-    if (!line || line.startsWith('#')) continue;
+/** Position just past the `:` that follows a mapping key. */
+function afterColon(text: string, pair: Pair): number {
+  return text.indexOf(':', rangeOf(pair.key)[1]) + 1;
+}
 
-    const indent = rawLine.search(/\S/);
-
-    if (indent === 0 && !line.startsWith('-')) {
-      if (currentServer) {
-        cfg.servers.push(currentServer);
-        currentServer = null;
-      }
-      if (line.startsWith('servers:')) {
-        section = 'servers';
-        continue;
-      } else if (line.startsWith('listeners:')) {
-        section = 'listeners';
-        continue;
-      } else if (line.startsWith('online_mode:')) {
-        cfg.onlineMode = line.split(':')[1]?.trim() === 'true';
-        section = '';
-        continue;
-      } else if (line.startsWith('ip_forward:')) {
-        const isFwd = line.split(':')[1]?.trim() === 'true';
-        cfg.playerInfoForwardingMode = isFwd ? 'legacy' : 'none';
-        section = '';
-        continue;
-      } else {
-        section = '';
-      }
-    }
-
-    if (section === 'priorities') {
-      if (line.startsWith('- ')) {
-        const p = line.substring(2).trim().replace(/['"]/g, '');
-        if (p) cfg.tryServers.push(p);
-        continue;
-      } else {
-        section = 'listeners';
-      }
-    }
-
-    if (section === 'listeners') {
-      const clean = line.startsWith('- ') ? line.substring(2).trim() : line;
-      if (clean.startsWith('host:')) {
-        cfg.bind = clean.substring('host:'.length).trim().replace(/['"]/g, '');
-      } else if (clean.startsWith('max_players:')) {
-        cfg.showMaxPlayers = parseInt(clean.substring('max_players:'.length).trim(), 10) || 500;
-      } else if (clean.startsWith('motd:')) {
-        cfg.motd = clean.substring('motd:'.length).trim().replace(/^['"]|['"]$/g, '');
-      } else if (clean.startsWith('force_default_server:')) {
-        cfg.forceDefaultServer = clean.substring('force_default_server:'.length).trim() === 'true';
-      } else if (clean.startsWith('priorities:')) {
-        section = 'priorities';
-      }
-    } else if (section === 'servers') {
-      if (indent >= 1 && indent <= 4 && line.endsWith(':') && !line.startsWith('-')) {
-        if (currentServer) {
-          cfg.servers.push(currentServer);
-        }
-        currentServer = {
-          name: line.slice(0, -1).trim(),
-          address: '',
-          motd: '',
-          restricted: false,
-        };
-      } else if (currentServer) {
-        if (line.startsWith('address:')) {
-          currentServer.address = line.substring('address:'.length).trim().replace(/['"]/g, '');
-        } else if (line.startsWith('motd:')) {
-          currentServer.motd = line.substring('motd:'.length).trim().replace(/^['"]|['"]$/g, '');
-        } else if (line.startsWith('restricted:')) {
-          currentServer.restricted = line.substring('restricted:'.length).trim() === 'true';
-        }
-      }
-    }
-  }
-
-  if (currentServer) {
-    cfg.servers.push(currentServer);
-  }
-
-  return cfg;
+/** Replaces the value of an existing key; `replacement` starts after the colon. */
+function replaceYamlValue(text: string, pair: Pair, replacement: string): string {
+  const colon = afterColon(text, pair);
+  if (!pair.value || endOf(pair.value) === 0) return splice(text, colon, colon, replacement);
+  const end = Math.max(colon, endOf(pair.value));
+  // Block scalars and collections own their final line break.
+  const tail = text[end - 1] === '\n' ? newline(text) : '';
+  return splice(text, colon, end, replacement + tail);
 }
 
 /**
- * Serializes ProxyConfig into BungeeCord/Waterfall YAML format.
+ * Adds an entry to a mapping. `lines` hold the entry with its own indentation
+ * relative to the key. `owner` is the pair whose value is the mapping.
  */
-export function serializeBungeeYaml(cfg: ProxyConfig): string {
-  const prioritiesYaml =
-    cfg.tryServers.length > 0
-      ? cfg.tryServers.map((s) => `    - ${s}`).join('\n')
-      : '    - lobby';
+function addYamlEntry(text: string, map: unknown, owner: Pair | undefined, lines: string[]): string {
+  if (isMap(map) && map.items.length > 0) {
+    if (map.flow) {
+      const close = rangeOf(map)[1] - 1;
+      const nested = lines.slice(1).map((line) => line.trim());
+      const entry = nested.length ? `${lines[0]} {${nested.join(', ')}}` : lines[0];
+      return splice(text, close, close, `, ${entry}`);
+    }
+    const first = rangeOf(map.items[0].key)[0];
+    const indent = ' '.repeat(first - lineStart(text, first));
+    return insertLines(text, lineEnd(text, endOf(map)), lines.map((line) => indent + line));
+  }
+  if (!owner) return insertLines(text, text.length, lines);
+  const key = rangeOf(owner.key)[0];
+  const indent = ' '.repeat(key - lineStart(text, key) + 2);
+  const eol = newline(text);
+  return replaceYamlValue(text, owner, lines.map((line) => eol + indent + line).join(''));
+}
 
-  const serversYaml =
-    cfg.servers.length > 0
-      ? cfg.servers
-          .map(
-            (s) => `  ${s.name}:
-    motd: '${s.motd || '&1A Minecraft Server'}'
-    address: ${s.address}
-    restricted: ${s.restricted ?? false}`
-          )
-          .join('\n')
-      : '  lobby:\n    motd: \'&1Just another BungeeCord\'\n    address: localhost:25565\n    restricted: false';
+function setYamlValue(
+  text: string,
+  map: unknown,
+  owner: Pair | undefined,
+  key: string,
+  value: (previous?: string) => string,
+): string {
+  const pair = findPair(map, key);
+  if (!pair) return addYamlEntry(text, map, owner, [`${yamlString(key)}: ${value()}`]);
+  if (!pair.value || endOf(pair.value) === 0) return replaceYamlValue(text, pair, ` ${value()}`);
+  const [start, end] = rangeOf(pair.value);
+  const previous = text.slice(start, end);
+  return splice(text, start, end, value(previous) + (previous.endsWith('\n') ? newline(text) : ''));
+}
 
-  return `# BungeeCord / Waterfall Proxy Configuration
-listeners:
-  - query_port: 25577
-    motd: '${cfg.motd || '&1A BungeeCord Proxy'}'
-    tab_list: GLOBAL_PING
-    query_enabled: false
-    proxy_protocol: false
-    forced_hosts: {}
-    ping_passthrough: false
-    priorities:
-${prioritiesYaml}
-    bind_local_address: true
-    host: ${cfg.bind || '0.0.0.0:25577'}
-    max_players: ${cfg.showMaxPlayers || 500}
-    tab_size: 60
-    force_default_server: ${cfg.forceDefaultServer}
-remote_ping_timeout: 5000
-network_compression_threshold: 256
-permissions:
-  default:
-  - bungeecord.command.server
-  - bungeecord.command.list
-  admin:
-  - bungeecord.command.alert
-  - bungeecord.command.end
-  - bungeecord.command.ip
-  - bungeecord.command.reload
-log_pings: true
-connection_throttle_limit: 4000
-server_connect_timeout: 5000
-timeout: 30000
-player_limit: -1
-prevent_proxy_connections: false
-ip_forward: ${cfg.playerInfoForwardingMode !== 'none'}
-servers:
-${serversYaml}
-`;
+function removeYamlServer(text: string, name: string): string {
+  const { servers } = loadYaml(text);
+  const map = servers?.value;
+  const pair = findPair(map, name);
+  if (!servers || !isMap(map) || !pair) return text;
+  const start = rangeOf(pair.key)[0];
+  const end = Math.max(rangeOf(pair.key)[1], endOf(pair.value));
+  if (map.flow) return removeListItem(text, { start, end });
+  const out = splice(text, lineStart(text, start), lineEnd(text, end), '');
+  if (map.items.length > 1) return out;
+  // A bare `servers:` would read back as null, which BungeeCord rejects.
+  const colon = afterColon(text, servers);
+  return splice(out, colon, colon, ' {}');
+}
+
+function setYamlPriorities(text: string, next: string[]): string {
+  const { listener, priorities } = loadYaml(text);
+  const seq = priorities?.value;
+  if (!priorities || !isSeq(seq) || seq.items.length === 0) {
+    const items = next.map((name) => `- ${yamlString(name)}`);
+    if (!priorities) {
+      const listeners = findPair(loadYaml(text).root, 'listeners');
+      if (!listener || !listeners) throw new ProxyConfigError('config.yml has no listener to hold priorities.');
+      return addYamlEntry(text, listener, undefined, ['priorities:', ...items]);
+    }
+    const key = rangeOf(priorities.key)[0];
+    const indent = ' '.repeat(key - lineStart(text, key));
+    const eol = newline(text);
+    return replaceYamlValue(text, priorities, items.map((item) => eol + indent + item).join(''));
+  }
+
+  const values = (node: unknown) => String((node as { value: unknown }).value);
+  if (seq.flow) {
+    return editList(
+      text,
+      (source) => {
+        const current = loadYaml(source).priorities?.value;
+        if (!isSeq(current)) throw new ProxyConfigError('config.yml: could not locate "priorities".');
+        const [start, end] = rangeOf(current);
+        return {
+          start,
+          end,
+          items: current.items.map((node) => ({ start: rangeOf(node)[0], end: rangeOf(node)[1], value: values(node) })),
+        };
+      },
+      next,
+      (value) => yamlString(value),
+    );
+  }
+
+  const keep = keptEntries(seq.items.map(values), next);
+  const last = seq.items[seq.items.length - 1];
+  const dash = lineStart(text, rangeOf(last)[0]);
+  const indent = /^[ \t]*/.exec(text.slice(dash))?.[0] ?? '';
+  let out = text;
+  const added = next.slice(keep.filter(Boolean).length).map((name) => `${indent}- ${yamlString(name)}`);
+  if (added.length) out = insertLines(out, lineEnd(out, rangeOf(last)[1]), added);
+  // Remove from the bottom up so earlier offsets stay valid.
+  for (let i = seq.items.length - 1; i >= 0; i -= 1) {
+    if (keep[i]) continue;
+    const [start, end] = rangeOf(seq.items[i]);
+    out = splice(out, lineStart(out, start), lineEnd(out, end), '');
+  }
+  if (next.length === 0) {
+    const colon = afterColon(text, priorities);
+    out = splice(out, colon, colon, ' []');
+  }
+  return out;
+}
+
+/**
+ * Applies the values that differ from `original` to it, leaving the rest untouched.
+ */
+export function serializeBungeeYaml(cfg: ProxyConfig, original = DEFAULT_BUNGEE_YAML): string {
+  const base = parseBungeeYaml(original);
+  assertUniqueNames(cfg.servers);
+  let text = original;
+
+  const setRoot = (key: string, value: string) => {
+    text = setYamlValue(text, loadYaml(text).root, undefined, key, () => value);
+  };
+  const setListener = (key: string, value: (previous?: string) => string) => {
+    const { root, listener } = loadYaml(text);
+    if (listener) {
+      text = setYamlValue(text, listener, undefined, key, value);
+    } else if (!findPair(root, 'listeners')) {
+      text = addYamlEntry(text, root, undefined, ['listeners:', `- ${key}: ${value()}`]);
+    } else {
+      throw new ProxyConfigError('config.yml has an empty "listeners" list.');
+    }
+  };
+
+  if (cfg.bind !== base.bind) setListener('host', (previous) => yamlString(cfg.bind, previous));
+  if (cfg.motd !== base.motd) setListener('motd', (previous) => yamlString(cfg.motd, previous, true));
+  if (cfg.showMaxPlayers !== base.showMaxPlayers) setListener('max_players', () => String(cfg.showMaxPlayers));
+  if (cfg.forceDefaultServer !== base.forceDefaultServer) {
+    setListener('force_default_server', () => String(cfg.forceDefaultServer));
+  }
+  if (cfg.onlineMode !== base.onlineMode) setRoot('online_mode', String(cfg.onlineMode));
+  const forward = cfg.playerInfoForwardingMode !== 'none';
+  if (forward !== (base.playerInfoForwardingMode !== 'none')) setRoot('ip_forward', String(forward));
+
+  for (const server of base.servers) {
+    if (!cfg.servers.some((s) => s.name === server.name)) text = removeYamlServer(text, server.name);
+  }
+  for (const server of cfg.servers) {
+    const before = base.servers.find((s) => s.name === server.name);
+    if (!before) {
+      const { root, servers } = loadYaml(text);
+      const entry = [
+        `${yamlString(server.name)}:`,
+        `  motd: ${yamlString(server.motd || '&1A Minecraft Server', undefined, true)}`,
+        `  address: ${yamlString(server.address)}`,
+        `  restricted: ${server.restricted ?? false}`,
+      ];
+      text = servers
+        ? addYamlEntry(text, servers.value, servers, entry)
+        : addYamlEntry(text, root, undefined, ['servers:', ...entry.map((line) => `  ${line}`)]);
+      continue;
+    }
+    const set = (key: string, value: (previous?: string) => string) => {
+      const pair = findPair(loadYaml(text).servers?.value, server.name);
+      text = setYamlValue(text, pair?.value, pair, key, value);
+    };
+    if (server.address !== before.address) set('address', (previous) => yamlString(server.address, previous));
+    if ((server.motd ?? '') !== before.motd) set('motd', (previous) => yamlString(server.motd ?? '', previous, true));
+    if (!!server.restricted !== before.restricted) set('restricted', () => String(!!server.restricted));
+  }
+
+  if (!sameList(cfg.tryServers, base.tryServers)) text = setYamlPriorities(text, cfg.tryServers);
+
+  if (text !== original) parseBungeeYaml(text);
+  return text;
 }
