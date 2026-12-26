@@ -328,7 +328,8 @@ The authenticated API exposes `GET`/`PUT /api/notifications/discord` and `POST /
   (`100.64.0.0/10`, which Tailscale uses) URLs are refused, including through
   redirects and DNS names; upload the file instead. `HTTP_PROXY`, `HTTPS_PROXY`
   and `NO_PROXY` still apply. With a proxy, the panel host must be able to resolve
-  the download's hostname.
+  the download's hostname. The proxy then looks the name up again itself, so
+  configure it to refuse private addresses too.
 
 ### 🌐 SRV DNS Routing & Port Management
 - **RFC 2782 DNS SRV Management**: Automatically registers, updates, and removes `_minecraft._tcp` SRV records via Cloudflare, Porkbun, DigitalOcean, or Amazon Route 53.

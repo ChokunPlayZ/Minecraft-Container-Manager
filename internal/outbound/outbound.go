@@ -107,11 +107,15 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 // checkHost refuses a host the proxy must not be asked to fetch. A name that
 // cannot be resolved here is refused too: the proxy might resolve it to an
-// internal address.
+// internal address. The proxy still does its own lookup, which the panel cannot
+// see, so only the proxy can stop a name that resolves differently there.
 func (t *transport) checkHost(ctx context.Context, host string) error {
 	ips, err := t.lookup(ctx, "ip", host)
 	if err != nil {
 		return fmt.Errorf("resolve download host: %w", err)
+	}
+	if len(ips) == 0 {
+		return errors.New("resolve download host: no addresses found")
 	}
 	for _, ip := range ips {
 		if !public(ip) {

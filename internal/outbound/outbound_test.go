@@ -78,6 +78,8 @@ func fakeLookup(_ context.Context, _, host string) ([]netip.Addr, error) {
 		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
 	case "private.test":
 		return []netip.Addr{netip.MustParseAddr("93.184.216.34"), netip.MustParseAddr("10.0.0.5")}, nil
+	case "empty.test":
+		return nil, nil
 	}
 	return nil, &net.DNSError{Err: "no such host", Name: host}
 }
@@ -100,11 +102,13 @@ func TestProxiedRequestsCheckEveryTarget(t *testing.T) {
 			t.Errorf("GET %s: got %v", target, err)
 		}
 	}
-	if _, err := client.Get("http://unknown.test/"); err == nil {
-		t.Error("an unresolvable host was handed to the proxy")
+	for _, host := range []string{"unknown.test", "empty.test"} {
+		if _, err := client.Get("http://" + host + "/"); err == nil {
+			t.Errorf("%s has no address but was handed to the proxy", host)
+		}
 	}
 	for _, host := range *seen {
-		if host == "private.test" || host == "unknown.test" {
+		if host == "private.test" || host == "unknown.test" || host == "empty.test" {
 			t.Errorf("proxy was asked for %s", host)
 		}
 	}
