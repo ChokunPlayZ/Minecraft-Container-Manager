@@ -4,27 +4,85 @@ MCM is a modern, high-performance, self-hosted Minecraft server management panel
 
 Each Minecraft server container runs with MCM's custom native lifecycle entrypoint script (`DefaultEntryScript`), providing interactive console FIFO pipes, graceful shutdown traps (`SIGTERM`/`SIGINT`), headless Java configuration, and automated installer execution for Forge and NeoForge. MCM supports both direct host-port publication (for zero-proxy overhead, raw performance, and UDP/TCP support) and private container networking (`mcm-network`) with optional host ports for seamless multi-server proxy setups (e.g., Velocity or BungeeCord).
 
+![The MCM server list, with one running Minecraft server](docs/images/dashboard.png)
+
 ## Install, manage, and update (Linux)
 
-Use the included `mcmctl` command on a Linux host with systemd. Run it as your
-normal user. Its guided installer walks through configuration, builds the
-complete panel with Podman or Docker, installs a user service, and starts the app.
-Go, Node.js, and pnpm are supplied by the build image.
-
-On Debian/Ubuntu, install the host dependencies:
+Run this on a Linux machine, as your normal user or as root. Nothing needs to
+be installed first:
 
 ```sh
-sudo apt update
-sudo apt install -y podman uidmap slirp4netns fuse-overlayfs git curl util-linux
+curl -fsSL https://raw.githubusercontent.com/ChokunPlayZ/Minecraft-Container-Manager/main/install.sh | bash
 ```
 
-On Fedora:
+No `curl` yet? Use `wget -qO- URL | bash` with the same address. You need a 64-bit
+x86 or ARM machine with systemd, about 2 GiB of memory, and 6 GiB of free disk
+space. Tested on Ubuntu 24.04, Debian 12, and Fedora.
+
+### 1. Answer a few questions
+
+The installer lists what it will change and waits for your approval. It then asks
+for the panel port, where to keep your worlds, and whether to show real player IPs.
+Press Enter to accept each suggestion.
+
+![The installer listing its plan, preparing the machine, and asking the quick setup questions](docs/images/install-setup.png)
+
+Building takes several minutes. When it finishes, it shows the address to open:
+
+![The finished installer showing the panel address and everyday commands](docs/images/install-done.png)
+
+### 2. Create your administrator account
+
+Open the printed address. Your browser warns about the certificate the first time,
+because MCM made it itself; continue past the warning, or
+[trust the certificate](#https-certificates).
+
+![The page that creates the first administrator account](docs/images/onboarding.png)
+
+### 3. Create a server
+
+Choose **Create server**, pick a type and version, then start it.
+
+![The Create server dialog](docs/images/create-server.png)
+
+To let other people connect, allow the panel port (8080) and the Minecraft ports
+(25565-25665) through your hosting provider's firewall or your router. The
+installer offers to open them in `ufw` or `firewalld` on the machine itself.
+
+### What the installer does
+
+- Installs Podman, Git, and the other packages it needs. It uses Docker instead
+  when that already works for your user and Podman is not installed.
+- Runs MCM as your user. If you are logged in as root, it creates an account named
+  `mcm`, because the panel never runs as root.
+- Prepares that user for rootless containers and starts MCM at boot.
+- Downloads the source to `~/.local/share/mcm-source` and builds it. Go, Node.js,
+  and pnpm run inside the build container, so they are not installed.
+- Adds the `mcmctl` command, ready to use in the terminal you already have open.
+
+Running the command again is safe. It updates MCM and keeps your settings, servers,
+and worlds. To read the script before running it, open [install.sh](install.sh).
+
+Add options after `bash -s --`. For example, to install without any questions:
 
 ```sh
-sudo dnf install -y podman git curl util-linux
+curl -fsSL https://raw.githubusercontent.com/ChokunPlayZ/Minecraft-Container-Manager/main/install.sh | bash -s -- --yes --port 9090
 ```
 
-Then install MCM:
+| Option | What it does |
+| --- | --- |
+| `--yes` | Accepts the defaults without asking. |
+| `--custom` | Walks through every setting, including HTTPS, passkeys, S3, and limits. |
+| `--port PORT` | Sets the web panel port. |
+| `--data-dir DIR` | Sets the folder for servers and worlds. |
+| `--backup-dir DIR` | Keeps backups in another folder or on another disk. |
+| `--runtime docker` | Uses Docker, which must already be installed. |
+| `--user NAME` | Chooses the account that runs MCM when installing as root. |
+| `--open-firewall` | Opens the ports in `ufw` or `firewalld` without asking. |
+
+### Install from a checkout
+
+With Podman or Docker already set up, you can install from a clone instead:
 
 ```sh
 git clone https://github.com/ChokunPlayZ/Minecraft-Container-Manager.git
@@ -32,61 +90,42 @@ cd Minecraft-Container-Manager
 ./mcmctl install
 ```
 
-The terminal wizard walks through the engine and API socket, storage, panel
-address, Minecraft ports, timezone, passkeys, HTTPS, default server limits,
-optional S3/CurseForge credentials, and login protection. Press Enter to keep
-each default. Review all settings and revisit any step before saving; type
-`:cancel` at any prompt to exit without saving. Existing settings and session
-secrets are kept, and credential input is hidden in the terminal.
+This opens the full wizard; `./mcmctl install --quick` asks only the essentials, and
+`--non-interactive` asks nothing. See
+[installation and operations](docs/operations.md#install-from-a-checkout) for
+the packages it needs.
 
-Flags such as `--runtime podman`, `--data-dir /absolute/path`, and `--port 9090`
-set the wizard's defaults. Use `--non-interactive` for unattended installation;
-without a terminal the installer also uses existing settings, flags, and defaults.
-Use `--interactive` to explicitly request the wizard with redirected input.
-
-Open `https://YOUR_SERVER_IP:8080` (or your configured address) and complete
-onboarding. MCM generates a self-signed certificate by default; trust its public certificate or accept the
-browser warning on first use. Open port 8080 and
-any published Minecraft ports in the host firewall if you connect remotely.
-For a host already running Docker, use `./mcmctl install --runtime docker` with
-an account that can access its Docker daemon.
-
-Already have this checkout or a failed `mcm.service` from the earlier setup?
-Run `./mcmctl install --runtime podman` from the updated project directory.
-It creates the previously missing `~/.config/mcm/mcm.env` and replaces the user
-service with the managed installation. Existing settings and credentials
-are preserved. If your server data is elsewhere, include its actual path:
+If you already have server data, include its path. If it belongs to a Compose
+panel, stop that panel first and keep using the same container engine:
 
 ```sh
 ./mcmctl install --runtime podman --data-dir /absolute/path/to/existing/data
 ```
 
-Keep using the same engine for existing Minecraft containers. If moving from a
-Compose panel, stop that panel first and pass its existing host data directory
-with `--data-dir`; run only one panel against that directory.
-
 ### Everyday commands
 
-From the checkout, use:
+`mcmctl` works from any folder. If you installed as root, run it as root too; it
+switches to the right account by itself.
 
 | Task | Command |
 | --- | --- |
-| Check status | `./mcmctl status` |
-| Follow logs | `./mcmctl logs` |
-| Start / stop / restart | `./mcmctl start` / `./mcmctl stop` / `./mcmctl restart` |
-| Edit settings step by step | `./mcmctl config` (offers a restart after saving) |
-| Open settings in a text editor | `./mcmctl config --editor`, then `./mcmctl restart` |
-| Download and install updates | `./mcmctl update` |
-| Build local changes | `./mcmctl update --local` |
-| Back up panel settings and database | `./mcmctl backup` |
-| Restore the last panel backup and version | `./mcmctl rollback` |
-| Enable / disable automatic startup | `./mcmctl enable` / `./mcmctl disable` |
-| Uninstall while keeping data | `./mcmctl uninstall` |
+| Check status | `mcmctl status` |
+| Show the panel address | `mcmctl url` |
+| Follow logs | `mcmctl logs` |
+| Start / stop / restart | `mcmctl start` / `mcmctl stop` / `mcmctl restart` |
+| Edit settings step by step | `mcmctl config` (offers a restart after saving) |
+| Open settings in a text editor | `mcmctl config --editor`, then `mcmctl restart` |
+| Download and install updates | `mcmctl update` |
+| Build local changes | `mcmctl update --local` |
+| Back up panel settings and database | `mcmctl backup` |
+| Restore the last panel backup and version | `mcmctl rollback` |
+| Enable / disable automatic startup | `mcmctl enable` / `mcmctl disable` |
+| Uninstall while keeping data | `mcmctl uninstall` |
 
-The command is also installed at `~/.local/bin/mcmctl` for use outside the
-checkout. Updates build before stopping the panel, save the installed version
-and panel database, and restore them if the new version cannot become ready.
-Minecraft containers continue running during a panel update.
+The command itself is installed at `~/.local/bin/mcmctl`. Updates build before
+stopping the panel, save the installed version and panel database, and restore
+them if the new version cannot become ready. Minecraft containers continue
+running during a panel update.
 
 Settings live in `~/.config/mcm/mcm.env`; the default database and server files
 live in `~/.local/share/mcm`. Guided changes save a copy of the previous settings
@@ -937,6 +976,7 @@ Choose the provider under **App Settings → DNS Providers** and use **Test Conn
 │   │   └── styles/         # CSS design system and theme tokens
 │   └── tests/              # Vitest test suite for web components and utilities
 ├── deploy/                 # Service examples and installer regression tests
+├── install.sh              # One-command installer that prepares a new Linux machine
 ├── mcmctl                  # Linux install, service management, update, and recovery
 ├── Dockerfile              # Multi-stage production build (Node -> Go -> Final Alpine)
 └── docker-compose.yml      # Docker Compose configuration
@@ -951,6 +991,9 @@ Go static and formatting checks, backend tests, race tests, deployment tests,
 and frontend type checks, lint, tests and production build. Install frontend
 dependencies with `pnpm --dir web install --frozen-lockfile` first. The committed
 GitHub Actions workflow runs the same gate.
+
+Run `make test-install` to install the working tree on a bare Ubuntu machine booted
+in Docker. Choose another system with `make test-install IMAGE=debian:12 ACCOUNT=user`.
 
 The running binary's commit and build time appear under **App Settings → Updates →
 Panel software** and in `mcm --version`. Managed Linux installations can check

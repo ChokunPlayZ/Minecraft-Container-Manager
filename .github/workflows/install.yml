@@ -1,0 +1,22 @@
+name: Fresh install
+on:
+  push:
+    paths: [install.sh, mcmctl, Dockerfile, deploy/tests/fresh-machine.sh, .github/workflows/install.yml]
+  pull_request:
+    paths: [install.sh, mcmctl, Dockerfile, deploy/tests/fresh-machine.sh, .github/workflows/install.yml]
+permissions:
+  contents: read
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: 'ubuntu:24.04', account: root }
+          - { image: 'debian:12', account: user }
+          - { image: 'fedora:latest', account: user }
+    steps:
+      - uses: actions/checkout@v4
+      - run: make test-install IMAGE=${{ matrix.image }} ACCOUNT=${{ matrix.account }}

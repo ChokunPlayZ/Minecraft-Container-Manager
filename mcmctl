@@ -41,17 +41,19 @@ trap 'exit 143' TERM
 
 usage() {
     cat <<'USAGE'
-Usage: ./mcmctl install [--interactive|--non-interactive] [--runtime podman|docker]
+Usage: ./mcmctl install [--quick|--interactive|--non-interactive] [--runtime podman|docker]
                        [--data-dir /absolute/path] [--backup-dir /absolute/path] [--port 8080]
-       mcmctl start|stop|restart|status|logs|enable|disable
+       mcmctl start|stop|restart|status|logs|url|enable|disable
        mcmctl update [--local]
        mcmctl config [--interactive|--editor]
        mcmctl backup|rollback|uninstall
 
 install    Build the complete app, create config, and start a user service.
            A terminal opens guided setup; flags become prompt defaults.
+  --quick            Ask only the essentials and detect the rest.
   --interactive      Always show the step-by-step setup (also with piped input).
   --non-interactive  Use existing settings, flags, and defaults without prompts.
+url        Print the address of the web panel.
 update     Fast-forward the source checkout, build, back up, and restart.
   --local  Build the current checkout without fetching or changing Git files.
 config     Edit settings step by step, review, save, and optionally restart.
@@ -144,6 +146,44 @@ read_answer() {
         IFS= read -r ANSWER || input_ended
     fi
     [[ "$ANSWER" != :cancel ]] || cancel_setup
+}
+
+host_timezone() {
+    local target zone=""
+    if target=$(readlink /etc/localtime 2>/dev/null) && [[ "$target" == *zoneinfo/* ]]; then
+        zone="${target##*zoneinfo/}"
+    fi
+    if [[ -n "$zone" && -f "/usr/share/zoneinfo/$zone" ]]; then printf '%s' "$zone"; else printf UTC; fi
+}
+
+podman_at_least() {
+    local version
+    version=$(podman --version 2>/dev/null) || return 1
+    [[ "$version" =~ ([0-9]+)\.([0-9]+) ]] || return 1
+    ((BASH_REMATCH[1] > $1 || (BASH_REMATCH[1] == $1 && BASH_REMATCH[2] >= $2)))
+}
+
+port_in_use() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+
+# The address other machines on this network use. Reads the routing table only.
+lan_address() {
+    local route
+    if route=$(ip -4 route get 1.1.1.1 2>/dev/null); then
+        [[ "$route" =~ src\ ([0-9.]+) ]] || return 1
+    else
+        # Minimal systems have no ip command.
+        route=$(hostname -I 2>/dev/null) || return 1
+        [[ "$route" =~ ^([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+) ]] || return 1
+    fi
+    printf '%s' "${BASH_REMATCH[1]}"
+}
+
+panel_url() {
+    local host port scheme=https
+    host=$(setting MCM_ADDR); port="${host##*:}"; host="${host%:*}"
+    case "$host" in ''|0.0.0.0|'[::]') host=$(lan_address) || host=YOUR_SERVER_IP ;; esac
+    case "$(setting MCM_HTTP_ONLY)" in 1|t|T|true|TRUE|True) scheme=http ;; esac
+    printf '%s://%s:%s' "$scheme" "$host" "$port"
 }
 
 valid_port() { [[ "$1" =~ ^[0-9]{1,5}$ ]] && ((10#$1 >= ${2:-1} && 10#$1 <= 65535)); }
@@ -400,6 +440,7 @@ MCM_DB_PATH|Database|<data directory>/mcm.db
 MCM_BACKUP_DIR|Server backups|<data directory>/backups
 MCM_ADDR|Panel listen address|
 MCM_PORT_RANGE|Minecraft ports|
+MCM_PODMAN_PASTA|Real player IPs on rootless Podman|false
 TZ|Timezone|
 MCM_WEB_AUTHN_RPID|Passkey hostname|
 MCM_WEB_AUTHN_RP_ORIGIN|Passkey browser origins|Automatic (localhost)
@@ -446,6 +487,55 @@ guided_config() {
             save) return 0 ;;
             cancel) cancel_setup ;;
             *) say 'Choose a step number, save, or cancel.' ;;
+        esac
+    done
+}
+
+# Essentials only. Everything else keeps its saved value or default, and the
+# full wizard stays one answer away.
+quick_config() {
+    local address host port suggested
+    say 'MCM quick setup'
+    say "Press Enter to accept the value in [brackets]. Type ':cancel' to exit without saving."
+    set_setting MCM_CONTAINER_RUNTIME "$ENGINE"
+    [[ -n "$(setting TZ)" ]] || set_setting TZ "$(host_timezone)"
+    address=$(setting MCM_ADDR)
+    host="${address%:*}"; suggested="${address##*:}"
+    if [[ -z "$suggested" ]]; then
+        suggested=8080
+        while port_in_use "$suggested" && ((suggested < 8180)); do suggested=$((suggested + 1)); done
+        ((suggested == 8080)) || say "Port 8080 is already in use on this machine; suggesting $suggested."
+    fi
+    say ''
+    while true; do
+        read_answer "Web panel port [$suggested]: "
+        port="${ANSWER:-$suggested}"
+        if valid_port "$port" 1024; then break; fi
+        say 'Use a port between 1024 and 65535.'
+    done
+    set_setting MCM_ADDR "$host:$((10#$port))"
+    prompt_setting MCM_DATA_DIR 'Folder for servers and worlds' "${XDG_DATA_HOME:-$HOME/.local/share}/mcm" directory
+    if [[ "$ENGINE" == podman && -z "$(setting MCM_PODMAN_PASTA)" ]] && command -v pasta >/dev/null 2>&1 && podman_at_least 4 4; then
+        say ''
+        say 'Podman normally hides player IP addresses, which makes IP bans and logs unreliable.'
+        say 'MCM can show real IPs, but those servers cannot sit behind a Velocity or BungeeCord proxy.'
+        ask_yes_no 'Show real player IPs? Answer no if you plan to run a proxy' true
+        set_setting MCM_PODMAN_PASTA "$ANSWER"
+    fi
+    say ''
+    say 'Ready to install'
+    say "  Container engine:   $ENGINE"
+    say "  Web panel port:     $((10#$port)) (HTTPS)"
+    say "  Servers and worlds: $(setting MCM_DATA_DIR)"
+    say "  Timezone:           $(setting TZ)"
+    [[ -z "$(setting MCM_PODMAN_PASTA)" ]] || say "  Real player IPs:    $(setting MCM_PODMAN_PASTA)"
+    while true; do
+        read_answer "Continue? Enter yes, 'more' for every setting, or cancel [yes]: "
+        case "${ANSWER:-yes}" in
+            y|Y|yes|YES) return 0 ;;
+            more) guided_config; return 0 ;;
+            n|N|no|NO|cancel) cancel_setup ;;
+            *) say 'Enter yes, more, or cancel.' ;;
         esac
     done
 }
@@ -621,7 +711,7 @@ wait_ready() {
     for ((attempt=0; attempt<30; attempt++)); do
         ready=false
         if systemctl --user is-active --quiet mcm.service; then
-            if curl --noproxy '*' --fail --silent --max-time 2 ${tls_args[@]+"${tls_args[@]}"} "$scheme://$host:$port/readyz" >/dev/null; then
+            if curl --noproxy '*' --fail --silent --max-time 2 ${tls_args[@]+"${tls_args[@]}"} "$scheme://$host:$port/readyz" >/dev/null 2>&1; then
                 ready=true
             elif [[ "$allow_legacy_http" == true && "$scheme" == https && -z "$(setting MCM_TLS_CERT)" ]] &&
                 curl --noproxy '*' --fail --silent --max-time 2 "http://$host:$port/readyz" >/dev/null; then
@@ -687,7 +777,7 @@ restore_snapshot() {
         done
     fi
     systemctl --user daemon-reload || return 1
-    systemctl --user reset-failed mcm.service || return 1
+    systemctl --user reset-failed mcm.service 2>/dev/null || true
     systemctl --user start mcm.service || return 1
     wait_ready true
 }
@@ -701,14 +791,52 @@ enable_boot() {
     fi
 }
 
+# Make the installed command available in new shells. Skipped when the
+# bootstrap installer already provides a system-wide mcmctl.
+ensure_path() {
+    local file login_file marker='# Added by mcmctl: makes the mcmctl command available'
+    local -a files=()
+    case ":$PATH:" in *":$BIN_DIR:"*) return 0 ;; esac
+    ! command -v mcmctl >/dev/null 2>&1 || return 0
+    case "${SHELL##*/}" in
+        zsh) files=("${ZDOTDIR:-$HOME}/.zshrc") ;;
+        fish) files=("${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d/mcm.fish") ;;
+        *)
+            # Bash login shells read only the first of these that exists.
+            login_file="$HOME/.profile"
+            for file in "$HOME/.bash_login" "$HOME/.bash_profile"; do [[ ! -f "$file" ]] || login_file="$file"; done
+            files=("$login_file")
+            [[ "${SHELL##*/}" != bash ]] || files+=("$HOME/.bashrc")
+            ;;
+    esac
+    for file in "${files[@]}"; do
+        if [[ -f "$file" ]] && grep -qF "$marker" "$file"; then continue; fi
+        # BIN_DIR cannot contain quotes, so single quotes keep it literal.
+        if ! mkdir -p -- "$(dirname -- "$file")" || ! {
+            printf '\n%s\n' "$marker"
+            if [[ "$file" == *.fish ]]; then
+                printf "contains '%s' \$PATH; or set -gx PATH '%s' \$PATH\n" "$BIN_DIR" "$BIN_DIR"
+            else
+                printf "case \":\$PATH:\" in *:'%s':*) ;; *) export PATH='%s':\"\$PATH\" ;; esac\n" "$BIN_DIR" "$BIN_DIR"
+            fi
+        } >> "$file"; then
+            say "Could not update $file. Add $BIN_DIR to your PATH to run mcmctl by name."
+            return 0
+        fi
+        say "Added mcmctl to your PATH in $file"
+    done
+    say "Open a new terminal to use mcmctl by name. In this one, use $BIN_DIR/mcmctl."
+}
+
 install_app() {
-    local requested_engine="" data_dir="" backup_dir="" port="" flag interactive=auto staged_config host scheme
+    local requested_engine="" data_dir="" backup_dir="" port="" flag interactive=auto quick=false staged_config url
     while (($#)); do
         flag="$1"; shift
         case "$flag" in
-            --interactive|--non-interactive)
-                [[ "$interactive" == auto ]] || die 'Choose only one of --interactive and --non-interactive.'
-                interactive=false; [[ "$flag" != --interactive ]] || interactive=true
+            --quick|--interactive|--non-interactive)
+                [[ "$interactive" == auto ]] || die 'Choose only one of --quick, --interactive, and --non-interactive.'
+                interactive=true; [[ "$flag" != --non-interactive ]] || interactive=false
+                [[ "$flag" != --quick ]] || quick=true
                 continue
                 ;;
             --help|-h) usage; return 0 ;;
@@ -748,7 +876,7 @@ install_app() {
         [[ -z "$port" ]] || set_setting MCM_ADDR ":$port"
         # An explicit flag takes priority as the runtime prompt's default.
         [[ -z "$requested_engine" ]] || set_setting MCM_CONTAINER_RUNTIME "$requested_engine"
-        guided_config
+        if [[ "$quick" == true ]]; then quick_config; else guided_config; fi
         data_dir=""; backup_dir=""; port=""
     else
         say 'Using unattended setup. Run install --interactive for guided configuration.'
@@ -786,23 +914,24 @@ install_app() {
     save_state
     write_unit
     systemctl --user daemon-reload
-    systemctl --user reset-failed mcm.service
+    # Clears an earlier failure. Fails harmlessly when the unit is not loaded.
+    systemctl --user reset-failed mcm.service 2>/dev/null || true
     enable_boot
     say 'Installation 5/5 - Starting MCM and waiting for it to become ready.'
     if ! systemctl --user start mcm.service || ! wait_ready; then
         die "MCM could not start. Inspect: $BIN_DIR/mcmctl logs. Your settings and server data are retained."
     fi
+    ensure_path
+    # The one-command installer prints its own closing instructions.
+    [[ -z "${MCM_INSTALLER:-}" ]] || return 0
     say "Installed. Manage MCM with: $BIN_DIR/mcmctl status"
     say "Settings: $CONFIG"
     say "Server data: $(setting MCM_DATA_DIR)"
     backup_dir=$(setting MCM_BACKUP_DIR)
     say "Server backups: ${backup_dir:-$(setting MCM_DATA_DIR)/backups}"
-    host=$(setting MCM_ADDR); port="${host##*:}"; host="${host%:*}"
-    case "$host" in ''|0.0.0.0|'[::]') host=YOUR_SERVER_IP ;; esac
-    scheme=https
-    case "$(setting MCM_HTTP_ONLY)" in 1|t|T|true|TRUE|True) scheme=http ;; esac
-    say "Open $scheme://$host:$port in your browser; onboarding creates the first administrator."
-    if [[ "$scheme" == https && -z "$(setting MCM_TLS_CERT)" ]]; then
+    url=$(panel_url)
+    say "Open $url in your browser; onboarding creates the first administrator."
+    if [[ "$url" == https:* && -z "$(setting MCM_TLS_CERT)" ]]; then
         say "Trust the public certificate at $(setting MCM_DATA_DIR)/tls/cert.pem to remove the browser warning. Keep key.pem private."
     fi
     say "Allow the panel port and published Minecraft ports through your host firewall. Edit settings later with: $BIN_DIR/mcmctl config"
@@ -921,6 +1050,8 @@ case "$command" in help|-h|--help) usage; exit 0 ;; esac
 [[ $(uname -s) == Linux ]] || die "The service installer requires Linux with systemd. See README for Docker Compose and macOS setup."
 [[ $(id -u) != 0 ]] || die "Run mcmctl as your normal user, without sudo."
 need systemctl
+# Shells opened with sudo -u or su lack this, and systemctl --user needs it.
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 absolute_path "$CONFIG_DIR"
 absolute_path "$BIN_DIR"
 case "$command" in
@@ -933,6 +1064,9 @@ case "$command" in
     install) install_app "$@" ;;
     update) update_app "$@" ;;
     start|stop|restart|status) systemctl --user "$command" mcm.service ;;
+    url)
+        [[ -f "$CONFIG" ]] || die 'MCM is not installed.'
+        say "$(panel_url)" ;;
     logs) exec journalctl --user -u mcm.service -n 100 -f ;;
     config) configure_app "$@" ;;
     enable) enable_boot ;;
@@ -956,6 +1090,9 @@ case "$command" in
         rm -f -- "$UNIT" "$BIN_DIR/mcm" "$BIN_DIR/mcmctl" "$STATE"
         systemctl --user daemon-reload
         say "MCM removed. Settings and backups remain in $CONFIG_DIR; server data is retained."
+        if grep -qs '^# Installed by the MCM installer' /usr/local/bin/mcmctl; then
+            say 'To remove the system-wide command too, run: sudo rm /usr/local/bin/mcmctl'
+        fi
         ;;
     *) usage >&2; die "Unknown command: $command" ;;
 esac

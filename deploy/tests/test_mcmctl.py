@@ -33,8 +33,10 @@ if name == 'uname': print('Linux')
 elif name == 'id': print('tester' if '-un' in args else '1000')
 elif name == 'flock': pass
 elif name == 'loginctl': print('yes')
+elif name == 'ip': print('1.1.1.1 via 192.0.2.1 dev eth0 src 192.0.2.10 uid 1000')
 elif name in ('podman', 'docker'):
-    if args[0] == 'build':
+    if args[0] == '--version': print('podman version ' + os.environ.get('MCM_TEST_PODMAN_VERSION', '4.3.1'))
+    elif args[0] == 'build':
         if os.environ.get('MCM_TEST_BUILD_FAIL'): sys.exit(1)
         (root / 'built-version').write_text(os.environ.get('MCM_TEST_VERSION', 'one'))
         commit = next((arg.split('=', 1)[1] for arg in args if arg.startswith('MCM_BUILD_COMMIT=')), 'unknown')
@@ -51,6 +53,8 @@ elif name == 'systemctl':
     cmd = args[1]
     active = root / 'active'
     if cmd == 'is-active': sys.exit(0 if active.exists() else 3)
+    # Real systemd refuses this for a unit it has not loaded, as on a new machine.
+    if cmd == 'reset-failed': sys.exit(1)
     if cmd == 'stop' or (cmd == 'disable' and '--now' in args): active.unlink(missing_ok=True)
     if cmd in ('start', 'restart'):
         binary = pathlib.Path(os.environ['MCM_BIN_DIR']) / 'mcm'
@@ -106,12 +110,17 @@ class ManagerTests(unittest.TestCase):
         shutil.copy(ROOT / 'go.mod', self.source / 'go.mod')
         self.stubbin = self.root / 'stubs'
         self.stubbin.mkdir()
-        for name in ('uname', 'id', 'flock', 'loginctl', 'podman', 'docker', 'systemctl', 'curl', 'git', 'sleep', 'journalctl'):
+        for name in ('uname', 'id', 'flock', 'loginctl', 'podman', 'docker', 'systemctl', 'curl', 'git', 'sleep', 'journalctl', 'ip', 'pasta'):
             path = self.stubbin / name
             path.write_text(STUB.replace('#!/usr/bin/env python3', '#!' + shutil.which('python3')))
             path.chmod(0o755)
+        # The installer edits shell startup files, so keep the real home out of reach.
+        self.home = self.root / 'home'
+        self.home.mkdir()
         self.env = {
             **os.environ,
+            'HOME': str(self.home),
+            'SHELL': '/bin/bash',
             'PATH': str(self.stubbin) + os.pathsep + os.environ['PATH'],
             'MCM_TEST_ROOT': str(self.root),
             'MCM_BIN_DIR': str(self.root / 'bin'),
@@ -420,7 +429,84 @@ class ManagerTests(unittest.TestCase):
 
     def test_interactive_mode_flags_cannot_conflict(self):
         self.run_manager('install', '--interactive', '--non-interactive', ok=False)
+        self.run_manager('install', '--quick', '--non-interactive', ok=False)
         self.assertFalse(self.config.exists())
+
+    def test_quick_install_asks_only_the_essentials(self):
+        data = self.root / 'worlds'
+        result = self.run_manager('install', '--quick', '--port', '9090', input_text='\n' + str(data) + '\n\n')
+        config = self.config.read_text()
+        for entry in ('MCM_CONTAINER_RUNTIME=podman', 'MCM_ADDR=:9090', 'MCM_DATA_DIR=' + str(data)):
+            self.assertIn(entry + '\n', config)
+        self.assertRegex(config, r'(?m)^TZ=\S+$')
+        # Podman 4.3 cannot run pasta, so the question must not appear.
+        self.assertNotIn('MCM_PODMAN_PASTA', config)
+        self.assertNotIn('Step 1/7', result.stdout)
+        self.assertIn('Open https://192.0.2.10:9090', result.stdout)
+        self.assertEqual(self.run_manager('url').stdout, 'https://192.0.2.10:9090\n')
+        self.assertTrue((self.root / 'active').exists())
+
+    def test_quick_install_offers_real_player_ips_when_podman_supports_them(self):
+        for answer, saved in (('', 'true'), ('no', 'false')):
+            with self.subTest(answer=answer):
+                self.config.unlink(missing_ok=True)
+                self.run_manager('install', '--quick', '--port', '9090', MCM_TEST_PODMAN_VERSION='4.9.3',
+                                 input_text='\n\n' + answer + '\n\n')
+                self.assertIn(f'MCM_PODMAN_PASTA={saved}\n', self.config.read_text())
+
+    def test_quick_install_reprompts_and_can_open_the_full_wizard(self):
+        result = self.run_manager('install', '--quick', '--port', '9090',
+                                  input_text='80\n9443\n\nmore\n' + self.wizard_answers(cpu='2'))
+        self.assertIn('Use a port between 1024 and 65535.', result.stdout)
+        self.assertIn('Step 7/7', result.stdout)
+        self.assertIn('MCM_ADDR=:9443\n', self.config.read_text())
+        self.assertIn('MCM_DEFAULT_CPU_LIMIT=2\n', self.config.read_text())
+
+    def test_url_follows_the_configured_address(self):
+        self.run_manager('url', ok=False)
+        self.config.parent.mkdir(parents=True, exist_ok=True)
+        self.config.write_text('MCM_ADDR=127.0.0.1:9000\nMCM_HTTP_ONLY=true\n')
+        self.assertEqual(self.run_manager('url').stdout, 'http://127.0.0.1:9000\n')
+
+    def test_quick_install_cancel_saves_nothing(self):
+        self.run_manager('install', '--quick', '--port', '9090', input_text='\n\ncancel\n')
+        self.assertFalse(self.config.exists())
+        self.assertFalse(self.binary.exists())
+
+    def test_quick_install_suggests_a_free_port(self):
+        with socket.socket() as busy:
+            busy.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                busy.bind(('127.0.0.1', 8080))
+                busy.listen()
+            except OSError:
+                pass  # Something else already holds the port, which tests the same thing.
+            self.run_manager('install', '--quick', input_text='\n\n\n')
+        self.assertRegex(self.config.read_text(), r'(?m)^MCM_ADDR=:80(8[1-9]|9\d)$')
+
+    def test_install_adds_command_to_path_once(self):
+        for _ in range(2):
+            self.run_manager('install')
+        for name in ('.profile', '.bashrc'):
+            self.assertEqual((self.home / name).read_text().count('# Added by mcmctl'), 1, name)
+        result = subprocess.run(['bash', '-c', 'set -u; . "$HOME/.bashrc"; . "$HOME/.profile"; printf %s "$PATH"'],
+                                env=self.env, text=True, capture_output=True)
+        self.assertEqual(result.stdout, self.env['MCM_BIN_DIR'] + ':' + self.env['PATH'], result.stderr)
+
+    def test_install_updates_the_file_each_shell_reads(self):
+        (self.home / '.bash_profile').write_text('# existing\n')
+        self.run_manager('install')
+        self.assertTrue((self.home / '.bash_profile').read_text().startswith('# existing\n'))
+        self.assertIn('# Added by mcmctl', (self.home / '.bash_profile').read_text())
+        self.assertFalse((self.home / '.profile').exists())
+        self.run_manager('install', SHELL='/usr/bin/zsh', ZDOTDIR='')
+        self.assertIn('# Added by mcmctl', (self.home / '.zshrc').read_text())
+        self.run_manager('install', SHELL='/usr/bin/fish')
+        self.assertIn('set -gx PATH', (Path(self.env['XDG_CONFIG_HOME']) / 'fish/conf.d/mcm.fish').read_text())
+
+    def test_install_leaves_shell_files_alone_when_command_is_reachable(self):
+        self.run_manager('install', PATH=self.env['PATH'] + os.pathsep + self.env['MCM_BIN_DIR'])
+        self.assertEqual(list(self.home.iterdir()), [])
 
     def git(self, directory, *args):
         result = subprocess.run(
@@ -492,7 +578,7 @@ class ManagerTests(unittest.TestCase):
         self.assertIn('ExecStart="' + str(self.binary) + '"', self.unit.read_text())
         self.assertIn('EnvironmentFile=' + str(self.config) + '\n', self.unit.read_text())
         self.assertIn('Environment="XDG_CONFIG_HOME=' + self.env['XDG_CONFIG_HOME'] + '"', self.unit.read_text())
-        self.assertIn('WorkingDirectory=' + str(Path.home()) + '\n', self.unit.read_text())
+        self.assertIn('WorkingDirectory=' + str(self.home) + '\n', self.unit.read_text())
         builds = [call for call in self.calls() if call[:2] == ['podman', 'build']]
         self.assertEqual(len(builds), 1)
         self.assertIn('--target', builds[0])
