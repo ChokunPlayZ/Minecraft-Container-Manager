@@ -91,6 +91,13 @@ export interface Me extends Partial<UserAccess> {
   created_at?: string;
 }
 
+/** Login answers this, without a session, when the account needs a TOTP code. */
+export interface TwoFactorChallenge {
+  '2fa_required': true;
+}
+
+export type LoginResult = Me | TwoFactorChallenge;
+
 export interface PasskeyMeta {
   id: string;
   name: string;

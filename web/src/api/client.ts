@@ -15,6 +15,7 @@ import type {
   ExtraPort,
   InstallInfo,
   Me,
+  LoginResult,
   Server,
   ServerStats,
   PerformanceHistory,
@@ -191,8 +192,8 @@ export const api = {
   onboarding: (email: string, password: string) =>
     request<Me>('/api/onboarding', { method: 'POST', body: JSON.stringify({ email, password }) }),
 
-  login: (email: string, password: string) =>
-    request<Me>('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
+  login: (email: string, password: string, totpCode?: string) =>
+    request<LoginResult>('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password, totp_code: totpCode }) }),
 
   logout: () => request<void>('/api/auth/logout', { method: 'POST' }),
 
