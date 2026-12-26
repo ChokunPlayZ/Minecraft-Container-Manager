@@ -4,7 +4,6 @@ import userEvent from '@testing-library/user-event';
 import { CreateServerDialog } from '../src/components/create-server-dialog';
 import { api, ApiError } from '../src/api/client';
 import * as curseforge from '../src/api/curseforge';
-import { useState } from 'react';
 import type { Server } from '../src/api/types';
 
 const mockCreatedServer: Server = {
@@ -229,22 +228,17 @@ describe('CreateServerDialog', () => {
     const remove = vi.spyOn(api, 'deleteServer');
     if (removed) remove.mockResolvedValue(undefined as never);
     else remove.mockRejectedValue(new Error('busy'));
-    // Like the dashboard, a successful refresh clears the shown error.
-    function Dashboard() {
-      const [error, setError] = useState<string | null>(null);
-      return <>
-        <CreateServerDialog onError={setError} onCreated={() => void api.listServers().then(() => { refreshed(); setError(null); })} />
-        {error && <p role="alert">{error}</p>}
-      </>;
-    }
-    const refreshed = vi.fn();
+    const onCreated = vi.fn();
+    const onCreateStart = vi.fn();
+    const onError = vi.fn();
     const user = userEvent.setup();
-    render(<Dashboard />);
+    render(<CreateServerDialog onCreated={onCreated} onCreateStart={onCreateStart} onError={onError} />);
     await chooseCurseForgePack(user);
     await submit(user);
-    expect(await screen.findByRole('alert')).toHaveTextContent(message);
+    await waitFor(() => expect(onError).toHaveBeenCalledWith(message));
+    expect(onCreateStart).toHaveBeenCalledTimes(1);
     // Once after creation and once after cleanup.
-    expect(refreshed).toHaveBeenCalledTimes(2);
+    expect(onCreated).toHaveBeenCalledTimes(2);
   });
 });
 

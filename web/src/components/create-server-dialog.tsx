@@ -93,9 +93,11 @@ export interface SelectedModpackState {
 
 export function CreateServerDialog({
   onCreated,
+  onCreateStart,
   onError,
 }: {
   onCreated: () => void;
+  onCreateStart?: () => void;
   onError?: (err: string) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -557,6 +559,7 @@ export function CreateServerDialog({
     setModpackFile(null);
     setModpackManifest(null);
     setSelectedPack(null);
+    onCreateStart?.();
 
     // Execute server creation and any modpack install in the background
     void (async () => {
@@ -591,8 +594,6 @@ export function CreateServerDialog({
             msg += ` The new server "${input.name}" could not be removed (${reason}). Delete it from the dashboard.`;
           }
           onCreated();
-          // A successful dashboard refresh clears its error, so let one finish before reporting.
-          await api.listServers().catch(() => undefined);
         }
         if (onError) {
           onError(msg);

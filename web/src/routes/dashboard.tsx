@@ -27,7 +27,9 @@ export function DashboardRoute() {
   const can = usePermissions();
   const { status: updateStatus } = useUpdateChecker();
   const [servers, setServers] = useState<Server[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  // Kept apart from loadError so that a background refresh cannot wipe it.
+  const [actionError, setActionError] = useState<string | null>(null);
   const [imported, setImported] = useState<Server | null>(null);
   const [copyTargetServer, setCopyTargetServer] = useState<Server | null>(null);
   const [query, setQuery] = useState('');
@@ -35,8 +37,8 @@ export function DashboardRoute() {
   const [refreshing, setRefreshing] = useState(false);
   const load = useCallback(async () => {
     setRefreshing(true);
-    try { setServers(await api.listServers()); setError(null); }
-    catch (err) { setError(err instanceof ApiError ? err.detail : 'Could not load servers. Try refreshing.'); }
+    try { setServers(await api.listServers()); setLoadError(null); }
+    catch (err) { setLoadError(err instanceof ApiError ? err.detail : 'Could not load servers. Try refreshing.'); }
     finally { setRefreshing(false); }
   }, []);
   useEffect(() => { void load(); }, [load]);
@@ -59,10 +61,11 @@ export function DashboardRoute() {
     <RequireAuth><AppShell>
       <div className="page-heading">
         <div><h1 className="page-title">Servers</h1><p className="page-description">Manage your Minecraft server instances.</p></div>
-        {can('servers.create') && <div className="flex flex-wrap gap-2"><ImportServerDialog onImported={(server) => { setImported(server); void load(); }} /><CreateServerDialog onCreated={() => void load()} onError={setError} /></div>}
+        {can('servers.create') && <div className="flex flex-wrap gap-2"><ImportServerDialog onImported={(server) => { setImported(server); void load(); }} /><CreateServerDialog onCreated={() => void load()} onCreateStart={() => setActionError(null)} onError={setActionError} /></div>}
       </div>
       {imported && <p role="status" className="mb-6 rounded-lg border bg-card p-4 text-sm"><Link to="/servers/$id" params={{ id: imported.id }} className="font-medium text-primary underline underline-offset-4">{imported.name}</Link> imported successfully and is stopped. Review its settings before starting.</p>}
-      {error && <div role="alert" className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive"><p>{error}</p><Button variant="outline" size="sm" onClick={() => void load()} disabled={refreshing}>Try again</Button></div>}
+      {actionError && <div role="alert" className="mb-6 flex items-start justify-between gap-3 rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive"><p className="min-w-0 break-words">{actionError}</p><Button variant="ghost" size="icon" aria-label="Dismiss error" className="shrink-0" onClick={() => setActionError(null)}><X className="h-4 w-4" /></Button></div>}
+      {loadError && <div role="alert" className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive"><p>{loadError}</p><Button variant="outline" size="sm" onClick={() => void load()} disabled={refreshing}>Try again</Button></div>}
       {servers !== null && <dl className="fleet-summary" aria-label="Fleet summary">
         <div className="flex items-center gap-2"><ServerIcon className="h-4 w-4" /><dt className="sr-only">Total servers</dt><dd><strong>{servers.length}</strong> {servers.length === 1 ? 'server' : 'servers'}</dd></div>
         <div className="flex items-center gap-2"><span className="h-1.5 w-1.5 rounded-full bg-primary" /><dt className="sr-only">Running</dt><dd><strong>{running}</strong> running</dd></div>
@@ -79,7 +82,7 @@ export function DashboardRoute() {
           </div>
         </div>
         {servers === null ? <div className="space-y-4 p-6" aria-label="Loading servers"><Skeleton className="h-16 w-full" /><Skeleton className="h-16 w-full" /><Skeleton className="h-16 w-full" /></div> : servers.length === 0 ?
-          <div className="empty-state"><Box /><h2 className="section-heading">No servers yet</h2><p>{can('servers.create') ? 'Create a server or import an exported server to get started.' : 'An administrator can assign servers to your account in Users.'}</p><div className="mt-6">{can('servers.create') && <CreateServerDialog onCreated={() => void load()} onError={setError} />}</div></div> : visible.length === 0 ?
+          <div className="empty-state"><Box /><h2 className="section-heading">No servers yet</h2><p>{can('servers.create') ? 'Create a server or import an exported server to get started.' : 'An administrator can assign servers to your account in Users.'}</p><div className="mt-6">{can('servers.create') && <CreateServerDialog onCreated={() => void load()} onCreateStart={() => setActionError(null)} onError={setActionError} />}</div></div> : visible.length === 0 ?
           <div className="empty-state"><Search /><h2 className="section-heading">No matching servers</h2><p>Try another name, version, or server state.</p><Button variant="outline" className="mt-5" onClick={() => { setQuery(''); setFilter('all'); }}>Reset filters</Button></div> : <>
           <div className="fleet-row fleet-heading" aria-hidden="true"><span>Server</span><span>Status</span><span>Memory</span><span>Host port</span><span className="fleet-actions-heading text-right">Actions</span></div>
           <ul aria-label="Servers">{visible.map((server) => <ServerQuickActions key={server.id} server={server} onCopy={() => setCopyTargetServer(server)} onUpdated={(updated) => setServers((current) => current?.map((item) => item.id === updated.id ? updated : item) ?? null)}>{(actions) => <li className="fleet-row group">
