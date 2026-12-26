@@ -219,7 +219,7 @@ Compose, or who use macOS.
 
 ### 🌐 Proxy Networks & Multi-Server Architecture
 - **Dedicated Container Network (`mcm-network`)**: Sibling containers join an isolated Docker bridge network where each container is addressable by its internal hostname (`mcm-<server-id>`).
-- **Proxy Config Editor**: Built-in visual editor and configuration generator for Velocity (`velocity.toml`) and BungeeCord / Waterfall (`config.yml`).
+- **Proxy Config Editor**: Built-in visual editor and configuration generator for Velocity (`velocity.toml`) and BungeeCord / Waterfall (`config.yml`). It changes only the values you edit and keeps comments, unknown settings and formatting. A file it cannot read or edit safely opens in Raw mode with the reason. Editing requires the **Edit servers** permission.
 - **Optional Host Ports**: Run backend servers entirely private on the internal Docker network with zero exposed host ports, routing all player traffic securely through your proxy.
 
 ### 🔄 Container Lifecycle, Rebuild Warnings & Server Cloning
@@ -228,7 +228,7 @@ Compose, or who use macOS.
 - **Rebuild Warning System**: Automatically detects when server configuration changes (Java runtime, memory limits, CPU quotas, port bindings) require container recreation and displays an actionable rebuild banner.
 - **1-Click Container Rebuild**: Recreate sibling containers on demand without data loss to apply updated configuration, memory limits, or base images. If online, the server is gracefully shut down first to cleanly save world data, the container is recreated, and it is automatically booted back up.
 - **Instant Server Duplication / Cloning**: 1-click server cloning (`POST /api/servers/:id/copy`) that duplicates server data, configurations, mods, and plugins while automatically allocating fresh host ports. Links and special files inside the server directory are not copied.
-- **Server Export & Import**: Export a server as ZIP, then use **Import server** beside **Create server** on the Servers page. New exports include the server type, version, build, RAM, Java and resource limits in `mcm-export.json`. Leave the name blank to retain the exported name, or enter a replacement. For older exports, enter a name, then open **Server settings** in the import dialog and supply the original type and version; RAM defaults to 2048 MB and Java is selected automatically. Imports restore all archived files into a new stopped server, assign a free game port (or no host port when private), and create the default automatic backup schedule. Container identities and additional host-port bindings are not reused; configure additional ports before starting. Limits: 2 GiB compressed, 8 GiB extracted, 100,000 entries. Unsafe paths, links, duplicate entries and damaged archives are rejected, and failed imports are cleaned up. Stop the source server before exporting for a consistent world save.
+- **Server Export & Import**: Export a server as ZIP, then use **Import server** beside **Create server** on the Servers page. New exports include the server type, version, build, RAM, Java and resource limits in `mcm-export.json`. Leave the name blank to retain the exported name, or enter a replacement. For older exports, enter a name, then open **Server settings** in the import dialog and supply the original type and version; RAM defaults to 2048 MB and Java is selected automatically. Imports restore all archived files into a new stopped server, assign a free game port (or no host port when private), and create the default automatic backup schedule. Container identities and additional host-port bindings are not reused; configure additional ports before starting. Limits: 2 GiB compressed, 8 GiB extracted, 100,000 entries. Unsafe paths, links, duplicate entries and damaged archives are rejected, and failed imports are cleaned up. Stop the source server before exporting for a consistent world save. Links and special files are not exported, and the export stops with an error if a file is replaced by one while it runs.
 
 ### ⚡ Live Console & Command Line
 - **Real-Time Streaming**: Live server logs streamed directly to the browser using Server-Sent Events (SSE).
@@ -314,6 +314,7 @@ The authenticated API exposes `GET`/`PUT /api/notifications/discord` and `POST /
 ### ⚙️ Server Properties & Visual MOTD Designer
 - **Interactive Property Editor**: Configure key gameplay settings (difficulty, gamemode, PvP, view distance, flight, spawn protection, hardcore, simulation distance, etc.) with intuitive UI toggles.
 - **Raw Configuration Mode**: Direct editing of the `server.properties` text file when raw precision is needed.
+- **Safe Edits**: Lines you do not change are kept as written. Escapes such as `\u00A7` are shown decoded, reloading asks before discarding unsaved changes, and users without the **Edit servers** permission see a read-only view.
 - **Visual MOTD Designer**: Design server MOTDs with color pickers, Minecraft formatting codes (`§a`, `§l`, etc.), and a real-time server list ping preview.
 
 ### 📁 Full-Featured File Manager
