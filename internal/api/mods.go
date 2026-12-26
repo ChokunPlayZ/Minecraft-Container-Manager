@@ -250,6 +250,10 @@ func (s *Server) writeModErr(w http.ResponseWriter, err error) {
 // handleSanitizeClientMods scans a server's mods directory and disables any client-only mods.
 func (s *Server) handleSanitizeClientMods(w http.ResponseWriter, r *http.Request) {
 	quarantined, err := s.servers.SanitizeClientMods(r.Context(), r.PathValue("id"))
+	if errors.Is(err, servers.ErrInvalidPath) {
+		writeError(w, http.StatusBadRequest, "invalid_path", "The mods folder is a link or isn't a regular folder.")
+		return
+	}
 	if err != nil {
 		s.writeServerErr(w, err)
 		return

@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/mcm-panel/mcm/internal/storage"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -678,40 +679,69 @@ func (s *Store) ReplaceModFromURL(ctx context.Context, id, filename, downloadURL
 }
 
 // SanitizeClientMods inspects all enabled jar files in a server's mods directory
-// and renames any identified as client-only to .jar.disabled.
+// and renames any identified as client-only to .jar.disabled. A jar whose
+// .disabled name is already taken is left enabled.
 // Returns a slice of the modified filenames.
 func (s *Store) SanitizeClientMods(ctx context.Context, serverID string) ([]string, error) {
-	dataDir := s.dataPath(serverID)
-	modsDir := filepath.Join(dataDir, "mods")
-	entries, err := os.ReadDir(modsDir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
+	unlock := s.lockWorld(serverID, false)
+	defer unlock()
+	s.fileEditMu.Lock()
+	defer s.fileEditMu.Unlock()
+
+	if _, err := s.Get(ctx, serverID); err != nil {
 		return nil, err
 	}
+	root, err := s.openDataRoot(serverID)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	// The container can write here, so refuse a mods directory that is a link.
+	if err = storage.Check(root, "mods"); errors.Is(err, storage.ErrUnsafe) {
+		return nil, ErrInvalidPath
+	} else if err != nil {
+		return nil, err
+	}
+	dir, err := root.Open("mods")
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 
 	var quarantined []string
+	defer func() {
+		if len(quarantined) > 0 {
+			s.InvalidateModUpdatesCache(serverID)
+		}
+	}()
 	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
 		fname := entry.Name()
-		if !strings.HasSuffix(strings.ToLower(fname), ".jar") {
+		if !entry.Type().IsRegular() || !strings.HasSuffix(strings.ToLower(fname), ".jar") {
 			continue
 		}
-		fullPath := filepath.Join(modsDir, fname)
-		manifest, err := inspectModJar(fullPath)
-		if err == nil && manifest.IsClientOnly {
-			disabledName := fname + ".disabled"
-			disabledPath := filepath.Join(modsDir, disabledName)
-			if err := os.Rename(fullPath, disabledPath); err == nil {
-				quarantined = append(quarantined, fname)
-			}
+		rel := "mods/" + fname
+		manifest, err := inspectModJar(filepath.Join(root.Name(), "mods", fname))
+		if err != nil || !manifest.IsClientOnly {
+			continue
 		}
-	}
-	if len(quarantined) > 0 {
-		s.InvalidateModUpdatesCache(serverID)
+		if _, err = root.Lstat(rel + ".disabled"); err == nil {
+			log.Printf("[servers] client-only mod %q of server %s stays enabled: %q already exists", fname, serverID, fname+".disabled")
+			continue
+		} else if !os.IsNotExist(err) {
+			return quarantined, err
+		}
+		if err = root.Rename(rel, rel+".disabled"); err != nil {
+			return quarantined, err
+		}
+		quarantined = append(quarantined, fname)
 	}
 	return quarantined, nil
 }
