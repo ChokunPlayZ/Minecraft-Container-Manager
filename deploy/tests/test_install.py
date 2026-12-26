@@ -103,6 +103,11 @@ echo "RESULT engine=$ENGINE panel=$PANEL setup=$DOCKER_SETUP packages=${{PACKAGE
         self.assertIn('setup=false', self.choices('\n\n', "INSTALLED=docker")[1])
         self.assertIn('engine=podman', self.choices('\n\n', "INSTALLED='docker podman'")[1])
 
+    def test_docker_on_fedora_uses_current_iptables(self):
+        setup = 'ENGINE=docker PANEL=host PACKAGE_MANAGER=dnf'
+        self.assertIn('moby-engine docker-cli iptables-nft', self.choices('', setup)[1])
+        self.assertNotIn('iptables', self.choices('', setup + ' INSTALLED=iptables')[1])
+
     def test_flags_and_saved_settings_skip_the_questions(self):
         output, result = self.choices('', 'ENGINE=docker PANEL=container')
         self.assertIn('engine=docker panel=container', result)

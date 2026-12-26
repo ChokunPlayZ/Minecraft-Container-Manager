@@ -299,7 +299,12 @@ find_missing_packages() {
         if ! have docker; then
             case "$PACKAGE_MANAGER" in
                 apt-get) PACKAGES+=(docker.io) ;;
-                dnf) PACKAGES+=(moby-engine docker-cli) ;;
+                dnf)
+                    PACKAGES+=(moby-engine docker-cli)
+                    # Fedora otherwise picks the legacy variant, which stops
+                    # Docker from starting on kernels without ip_tables.
+                    have iptables || PACKAGES+=(iptables-nft)
+                    ;;
                 *) PACKAGES+=(docker) ;;
             esac
         fi
