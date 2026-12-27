@@ -335,7 +335,12 @@ func (s *Server) writeBackupErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, backups.ErrInvalidPolicy):
 		writeError(w, http.StatusBadRequest, "invalid_retention", err.Error())
 	case errors.Is(err, backups.ErrInvalidDestination):
-		writeError(w, http.StatusBadRequest, "invalid_backup_destination", err.Error())
+		var access *backups.AccessError
+		command := ""
+		if errors.As(err, &access) {
+			command = access.Command
+		}
+		writeErrorCommand(w, http.StatusBadRequest, "invalid_backup_destination", err.Error(), command)
 	case errors.Is(err, backups.ErrDestinationUnavailable):
 		writeError(w, http.StatusServiceUnavailable, "backup_destination_unavailable", err.Error())
 	case errors.Is(err, backups.ErrBackupConflict):

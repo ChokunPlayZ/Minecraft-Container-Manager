@@ -201,19 +201,23 @@ func (d *Drives) measureFirst(candidates []mount) (Drive, bool) {
 	return Drive{}, false
 }
 
-// IsVolatile reports whether files in dir disappear with the panel's container
-// or a reboot. Platforms without a Linux mount table always report false.
-func IsVolatile(dir string) (bool, error) {
+// FSType returns the type of the filesystem holding dir. Platforms without a
+// Linux mount table report an empty type.
+func FSType(dir string) (string, error) {
 	mounts, err := readMounts(mountTable)
 	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
+		return "", nil
 	}
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	m, _ := mountOf(mounts, dir)
-	return volatileFS[m.fsType], nil
+	return m.fsType, nil
 }
+
+// IsVolatile reports whether files on this type of filesystem disappear with
+// the panel's container or a reboot.
+func IsVolatile(fsType string) bool { return volatileFS[fsType] }
 
 func mountOf(mounts []mount, path string) (mount, bool) {
 	var best mount

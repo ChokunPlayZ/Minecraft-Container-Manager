@@ -16,7 +16,7 @@ func openDestinationStore(t *testing.T) *Store {
 	t.Helper()
 	s, _ := openTestStore(t)
 	// Test directories are often on tmpfs or a container's overlay.
-	s.isVolatile = func(string) (bool, error) { return false, nil }
+	s.fsType = func(string) (string, error) { return "ext4", nil }
 	return s
 }
 
@@ -186,7 +186,7 @@ func TestSetDestinationRejectsUnusableFolders(t *testing.T) {
 			t.Errorf("rejected folder was created: %s", path)
 		}
 	}
-	s.isVolatile = func(string) (bool, error) { return true, nil }
+	s.fsType = func(string) (string, error) { return "tmpfs", nil }
 	if err := s.SetDestination(ctx, filepath.Join(base, "temporary")); !errors.Is(err, ErrInvalidDestination) {
 		t.Errorf("temporary storage accepted: %v", err)
 	}

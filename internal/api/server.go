@@ -458,14 +458,21 @@ type apiError struct {
 	Error struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
+		// Command is a shell command that fixes the problem.
+		Command string `json:"command,omitempty"`
 	} `json:"error"`
 }
 
 func writeError(w http.ResponseWriter, status int, code, message string) {
+	writeErrorCommand(w, status, code, message, "")
+}
+
+func writeErrorCommand(w http.ResponseWriter, status int, code, message, command string) {
 	w.Header().Set("Content-Type", "application/json")
 	e := apiError{}
 	e.Error.Code = code
 	e.Error.Message = message
+	e.Error.Command = command
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(e)
 }

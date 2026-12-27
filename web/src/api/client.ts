@@ -79,13 +79,16 @@ export class ApiError extends Error {
   status: number;
   detail: string;
   code?: string;
+  /** A shell command for the server that fixes the problem. */
+  command?: string;
 
-  constructor(status: number, message: string, detail?: string, code?: string) {
+  constructor(status: number, message: string, detail?: string, code?: string, command?: string) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.detail = detail ?? message;
     this.code = code;
+    this.command = command;
   }
 }
 
@@ -159,7 +162,7 @@ async function responseError(response: Response): Promise<ApiError> {
   if (response.status === 409 && body?.error?.code === 'file_changed' && body.current) {
     return new FileConflictError(detail, body.current);
   }
-  return new ApiError(response.status, detail, detail, body?.error?.code);
+  return new ApiError(response.status, detail, detail, body?.error?.code, body?.error?.command);
 }
 
 

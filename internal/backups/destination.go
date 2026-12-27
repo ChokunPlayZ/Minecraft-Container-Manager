@@ -100,19 +100,19 @@ func (s *Store) prepareDestination(path string) (string, error) {
 		return "", fmt.Errorf("%w: %s does not exist. Mount the drive first, or create that folder", ErrInvalidDestination, filepath.Dir(path))
 	}
 	if err != nil {
-		return "", destinationAccessError(filepath.Dir(path), err)
+		return "", s.destinationAccessError(filepath.Dir(path), err)
 	}
 	dir := filepath.Join(parent, filepath.Base(path))
 	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
 		dir = resolved
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		return "", destinationAccessError(dir, err)
+		return "", s.destinationAccessError(dir, err)
 	} else if _, err := os.Lstat(dir); err == nil {
 		return "", fmt.Errorf("%w: %s is a link to a folder that does not exist", ErrInvalidDestination, dir)
 	}
-	if volatile, err := s.isVolatile(dir); err != nil {
+	if fsType, err := s.fsType(dir); err != nil {
 		return "", fmt.Errorf("check backup drive: %w", err)
-	} else if volatile {
+	} else if storage.IsVolatile(fsType) {
 		return "", fmt.Errorf("%w: %s is on temporary storage that is erased with the container or at restart. Choose a folder on a mounted drive; if the panel runs in a container, mount the drive into it first", ErrInvalidDestination, dir)
 	}
 	// Checking the parent as well keeps a rejected folder from being created.
@@ -123,26 +123,19 @@ func (s *Store) prepareDestination(path string) (string, error) {
 		}
 	}
 	if err := os.Mkdir(dir, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
-		return "", destinationAccessError(dir, err)
+		return "", s.destinationAccessError(dir, err)
 	}
 	if info, err := os.Stat(dir); err != nil {
-		return "", destinationAccessError(dir, err)
+		return "", s.destinationAccessError(dir, err)
 	} else if !info.IsDir() {
 		return "", fmt.Errorf("%w: %s is not a folder", ErrInvalidDestination, dir)
 	}
 	// Writing the marker also proves the panel can write here.
 	marker := "MCM stores server backups in this folder. Keep this file: it shows that the backup drive is mounted.\n"
 	if err := os.WriteFile(filepath.Join(dir, destinationMarker), []byte(marker), 0o644); err != nil {
-		return "", destinationAccessError(dir, err)
+		return "", s.destinationAccessError(dir, err)
 	}
 	return dir, nil
-}
-
-func destinationAccessError(dir string, err error) error {
-	if errors.Is(err, fs.ErrPermission) {
-		return fmt.Errorf("%w: the panel cannot write to %s. Give the user that runs the panel write access to it", ErrInvalidDestination, dir)
-	}
-	return fmt.Errorf("%w: cannot use %s: %v", ErrInvalidDestination, dir, err)
 }
 
 // checkDestination confirms that the drive holding dir is mounted. The deadline

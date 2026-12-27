@@ -45,6 +45,27 @@ describe('backup destination settings', () => {
     expect(input).toHaveValue('/mnt/locked');
   });
 
+  it('offers the command that grants access', async () => {
+    const command = 'sudo mkdir /mnt/usb/mcm && sudo chown 1000 /mnt/usb/mcm';
+    vi.spyOn(api, 'getBackupDestination').mockResolvedValue(initial);
+    vi.spyOn(api, 'saveBackupDestination').mockRejectedValue(new ApiError(400, 'denied', 'denied', 'invalid_backup_destination', command));
+    const user = userEvent.setup();
+    render(<BackupDestinationSettings />);
+    const input = await screen.findByLabelText('Backup folder');
+    await user.clear(input); await user.type(input, '/mnt/usb/mcm');
+    await user.click(screen.getByRole('button', { name: 'Save destination' }));
+    expect(await screen.findByText(command)).toBeInTheDocument();
+    // Plain HTTP has no clipboard access, so the command is selected instead.
+    vi.spyOn(navigator.clipboard, 'writeText').mockRejectedValueOnce(new Error('blocked'));
+    await user.click(screen.getByRole('button', { name: 'Copy' }));
+    await waitFor(() => expect(window.getSelection()?.toString()).toBe(command));
+    await user.click(screen.getByRole('button', { name: 'Copy' }));
+    expect(await screen.findByRole('button', { name: 'Copied' })).toBeInTheDocument();
+    expect(await navigator.clipboard.readText()).toBe(command);
+    await user.type(input, '2');
+    expect(screen.queryByText(command)).not.toBeInTheDocument();
+  });
+
   it('reports a disconnected drive and allows saving it again', async () => {
     vi.spyOn(api, 'getBackupDestination').mockResolvedValue({ ...custom, error: 'the drive is not mounted' });
     render(<BackupDestinationSettings />);

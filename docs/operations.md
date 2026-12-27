@@ -295,9 +295,13 @@ the data path and let MCM recreate them in the new engine.
 ### Separate backup media
 
 Open **App Settings → Storage** to see the space on every drive and to choose
-where new local backups are saved. Mount the drive first and give the user that
-runs the panel write access to it, then select **Use for backups** or enter an
-absolute folder path. The panel creates the last folder if it is missing and
+where new local backups are saved. Mount the drive first, then select **Use for
+backups** or enter an absolute folder path. If the panel's account cannot write
+there, the page names that account and, where one command can fix it, shows the
+command to run on the server. FAT, exFAT, NTFS, and SMB drives take their owner
+from the `uid=` mount option instead, and NFS shares from the file server.
+
+The panel creates the last folder if it is missing and
 adds a `.mcm-backup-destination` file to it. Keep that file: when it is absent,
 the panel treats the drive as disconnected and fails local backups instead of
 writing to the disk underneath the mount point. It also keeps the records of
