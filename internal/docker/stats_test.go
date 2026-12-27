@@ -13,32 +13,30 @@ func TestCalculateStats(t *testing.T) {
 	}
 
 	raw := &container.StatsResponse{
-		Stats: container.Stats{
-			CPUStats: container.CPUStats{
-				CPUUsage: container.CPUUsage{
-					TotalUsage: 500000000, // 0.5s CPU
-				},
-				SystemUsage: 2000000000,
-				OnlineCPUs:  2,
+		CPUStats: container.CPUStats{
+			CPUUsage: container.CPUUsage{
+				TotalUsage: 500000000, // 0.5s CPU
 			},
-			PreCPUStats: container.CPUStats{
-				CPUUsage: container.CPUUsage{
-					TotalUsage: 400000000, // 0.4s CPU => delta 0.1s
-				},
-				SystemUsage: 1000000000, // delta 1.0s
+			SystemUsage: 2000000000,
+			OnlineCPUs:  2,
+		},
+		PreCPUStats: container.CPUStats{
+			CPUUsage: container.CPUUsage{
+				TotalUsage: 400000000, // 0.4s CPU => delta 0.1s
 			},
-			MemoryStats: container.MemoryStats{
-				Usage: 2 * 1024 * 1024 * 1024, // 2GB
-				Limit: 4 * 1024 * 1024 * 1024, // 4GB
-				Stats: map[string]uint64{
-					"inactive_file": 512 * 1024 * 1024, // 512MB inactive cache
-				},
+			SystemUsage: 1000000000, // delta 1.0s
+		},
+		MemoryStats: container.MemoryStats{
+			Usage: 2 * 1024 * 1024 * 1024, // 2GB
+			Limit: 4 * 1024 * 1024 * 1024, // 4GB
+			Stats: map[string]uint64{
+				"inactive_file": 512 * 1024 * 1024, // 512MB inactive cache
 			},
-			BlkioStats: container.BlkioStats{
-				IoServiceBytesRecursive: []container.BlkioStatEntry{
-					{Op: "read", Value: 1048576},
-					{Op: "write", Value: 2097152},
-				},
+		},
+		BlkioStats: container.BlkioStats{
+			IoServiceBytesRecursive: []container.BlkioStatEntry{
+				{Op: "read", Value: 1048576},
+				{Op: "write", Value: 2097152},
 			},
 		},
 		Networks: map[string]container.NetworkStats{
@@ -101,14 +99,12 @@ func TestCalculateStatsFallbackCache(t *testing.T) {
 
 	// Stats where PreCPUStats has no system usage (e.g. single-shot docker response)
 	raw := &container.StatsResponse{
-		Stats: container.Stats{
-			CPUStats: container.CPUStats{
-				CPUUsage: container.CPUUsage{
-					TotalUsage: 1200000000, // delta 200ms
-				},
-				SystemUsage: 2000000000, // delta 1000ms
-				OnlineCPUs:  1,
+		CPUStats: container.CPUStats{
+			CPUUsage: container.CPUUsage{
+				TotalUsage: 1200000000, // delta 200ms
 			},
+			SystemUsage: 2000000000, // delta 1000ms
+			OnlineCPUs:  1,
 		},
 	}
 

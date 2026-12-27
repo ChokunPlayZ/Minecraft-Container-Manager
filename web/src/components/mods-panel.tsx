@@ -90,7 +90,9 @@ export function ModsPanel({ server, onServerChanged }: { server: Server; onServe
   const unsupported = server.server_type === 'vanilla';
 
   const itemsRef = useRef<Mod[]>([]);
-  itemsRef.current = items;
+  useEffect(() => {
+    itemsRef.current = items;
+  }, [items]);
   const checkingRef = useRef(false);
 
   const checkForUpdates = useCallback(

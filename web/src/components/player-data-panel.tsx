@@ -118,12 +118,12 @@ export function PlayerDataPanel({
                     className="flex w-full flex-col gap-2 px-4 py-3 text-left hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:flex-row sm:items-center sm:justify-between"
                   >
                     <span className="min-w-0">
-                      <span className="block break-all text-sm font-medium">{p.name || p.uuid}</span>
+                      <span className="block break-all text-sm font-medium">{p.name || p.uuid}</span>{' '}
                       <span className="block break-all font-mono text-xs text-muted-foreground">
                         {p.name && p.uuid ? `${p.uuid} · ` : ''}
                         {p.world}
                       </span>
-                    </span>
+                    </span>{' '}
                     <span className="shrink-0 text-xs text-primary">Open player data</span>
                   </button>
                 ))

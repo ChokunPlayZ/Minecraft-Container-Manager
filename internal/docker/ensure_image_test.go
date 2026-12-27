@@ -78,7 +78,6 @@ func (d *fakeDaemon) response(status int, body string) (*http.Response, error) {
 		Status:     http.StatusText(status),
 		Header:     h,
 		Body:       io.NopCloser(strings.NewReader(body)),
-		Request:    &http.Request{Method: http.MethodGet},
 	}, nil
 }
 

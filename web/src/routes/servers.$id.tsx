@@ -288,7 +288,7 @@ function ServerDetail({ id }: { id: string }) {
 
   function copyAddress() {
     if (!server) return;
-    let address = '';
+    let address: string;
     if (server.host_port > 0) {
       const host = typeof window !== 'undefined' && window.location.hostname ? window.location.hostname : 'localhost';
       address = `${host}:${server.host_port}`;
