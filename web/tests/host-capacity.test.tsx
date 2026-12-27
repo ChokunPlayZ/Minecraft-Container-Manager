@@ -53,6 +53,27 @@ describe('Host resources', () => {
     expect(screen.getByText('14.8%')).toBeInTheDocument();
   });
 
+  it('lists every drive when there is more than the data disk', async () => {
+    const data = { path: '/', device: '/dev/sda2', fs_type: 'ext4', total_bytes: 1000, used_bytes: 360, available_bytes: 600, read_only: false, holds_data: true, holds_backups: false };
+    vi.spyOn(api, 'hostCapacity').mockResolvedValue({ ...capacity, drives: [data,
+      { ...data, path: '/mnt/usb', device: '/dev/sdb1', used_bytes: 950, available_bytes: 50, holds_data: false, holds_backups: true },
+      { ...data, path: '/mnt/nas', device: 'nas:/share', total_bytes: 0, holds_data: false, error: 'This drive is not responding.' }] });
+    const view = render(<HostCapacity />);
+    const drives = within(await screen.findByRole('list', { name: 'Drives' })).getAllByRole('listitem');
+    expect(drives).toHaveLength(3);
+    expect(drives[0]).toHaveTextContent('Server data');
+    expect(within(drives[1]).getByRole('meter', { name: '/mnt/usb usage' })).toHaveAttribute('aria-valuenow', '95');
+    expect(drives[1]).toHaveTextContent('Local backups');
+    expect(drives[2]).toHaveTextContent('This drive is not responding.');
+    expect(within(drives[2]).queryByRole('meter')).not.toBeInTheDocument();
+    view.unmount();
+
+    vi.mocked(api.hostCapacity).mockResolvedValue({ ...capacity, drives: [data] });
+    render(<HostCapacity />);
+    await screen.findByText('310 GB');
+    expect(screen.queryByRole('list', { name: 'Drives' })).not.toBeInTheDocument();
+  });
+
   it('preserves known usage when host capacity is not reported', async () => {
     vi.spyOn(api, 'hostCapacity').mockResolvedValue({ ...capacity, runtime: 'podman', cpu_cores: 0, memory_total_bytes: 0, usage: { ...capacity.usage!, cpu_percent: null } });
     render(<HostCapacity />);

@@ -24,6 +24,7 @@ import type {
   PerformanceSettings,
   SparkReport,
   HostCapacity,
+  BackupDestination,
   ServerStatus,
   ServerType,
   JavaRelease,
@@ -341,6 +342,12 @@ export const api = {
     request<{ ok: boolean; message: string }>('/api/notifications/discord/test', {
       method: 'POST', body: JSON.stringify(webhook_url === undefined ? {} : { webhook_url }),
     }),
+
+  getBackupDestination: () => request<BackupDestination>('/api/settings/backup-destination'),
+
+  /** An empty path returns to the default folder. */
+  saveBackupDestination: (path: string) =>
+    request<BackupDestination>('/api/settings/backup-destination', { method: 'PUT', body: JSON.stringify({ path }) }),
 
   getSettings: () => request<{ settings: Record<string, string> }>('/api/settings'),
 

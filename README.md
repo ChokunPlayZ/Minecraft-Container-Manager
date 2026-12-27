@@ -340,7 +340,8 @@ The authenticated API exposes `GET`/`PUT /api/notifications/discord` and `POST /
 
 ### 📦 S3-Compatible Backups & Scheduling
 - **Dedicated Backup Manager**: Open Backups to select a server, manage archives, search by name, filter by local or S3 storage, and open its Schedules tab to manage automatic backups. The server's Backups tab remains available.
-- **Separate Backup Media**: Store local archives and temporary backup files on another disk or mounted share with `MCM_BACKUP_DIR`. Existing local archives remain accessible.
+- **Separate Backup Media**: Choose another drive or mounted share for local backups in **App Settings → Storage**, or set the default directory with `MCM_BACKUP_DIR`. Existing local archives remain accessible, and backups fail with a clear error when the chosen drive is disconnected.
+- **Drive Usage**: See the free space on every drive the panel can access on the dashboard and in **App Settings → Storage**.
 - **Object Store Integration**: Archive server data directories to compressed `.tar.gz` archives stored in any S3-compatible object store (AWS S3, MinIO, Cloudflare R2, DigitalOcean Spaces).
 - **Automated Scheduling & Retention**: Configure backups in Schedules and set each server’s count, age, and trash expiry limits in **Backups → Retention**. Preview cleanup before running it, protect important snapshots, and recover removed backups from **Trash**.
 - **Instant Restore**: One-click in-place snapshot restoration.
@@ -413,7 +414,8 @@ for each existing Minecraft server to apply the mount while keeping its data.
 
 ### Separate backup media
 
-For a native Linux installation, use
+Mount the drive, then choose it in **App Settings → Storage**. To set the default
+directory instead, for a native Linux installation, use
 `./mcmctl install --backup-dir /mnt/backup-drive/mcm`, or set
 `MCM_BACKUP_DIR` in the managed configuration and restart. See
 [separate backup media](docs/operations.md#separate-backup-media) for migration
@@ -638,7 +640,7 @@ service lifecycle and recovery commands.
 | `MCM_PORT_RANGE` | `25565-25665` | Host port pool allocated to Minecraft servers. |
 | `MCM_DATA_DIR_HOST` | `${PWD}/data` | Docker: host directory bind-mounted into the panel at `/data` and into each server container. |
 | `MCM_DATA_DIR` | `/data` (Docker) / `./data` (bare metal) | Process-side data directory used for SQLite database and server data. |
-| `MCM_BACKUP_DIR` | `$MCM_DATA_DIR/backups` | Process-side directory for local backup archives and temporary backup/restore files. May be on separate media; `compose.backups.yml` sets `/backups`. |
+| `MCM_BACKUP_DIR` | `$MCM_DATA_DIR/backups` | Process-side directory for local backup archives and temporary backup/restore files. May be on separate media; a destination chosen in App Settings → Storage replaces it for new local backups; `compose.backups.yml` sets `/backups`. |
 | `MCM_BACKUP_DIR_HOST` | *(empty)* | Existing absolute host backup directory mounted at `/backups` when using `compose.backups.yml`. |
 | `MCM_DB_PATH` | `$MCM_DATA_DIR/mcm.db` | SQLite database file location. |
 | `DOCKER_HOST` | Runtime-specific socket | API endpoint for Docker or Podman. Docker defaults to `unix:///var/run/docker.sock`; Podman defaults are described above. |

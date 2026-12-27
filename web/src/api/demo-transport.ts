@@ -1,6 +1,6 @@
 import { demoPermissionCatalog } from './demo-permissions';
 import { dnsProviders, isDNSProvider } from '../lib/dns-providers';
-import type { BackupPolicy, BackupRecord, BackupRetentionPreview, PanelUpdateStatus, UpdateCheckerStatus, DiscordSettings, DiscordSettingsInput, ScheduledTask, Server, PerformanceCollectionMode, PerformanceSettings, SparkReport, ServerType, Mod, ModProvider, DNSRecord } from './types';
+import type { BackupDestination, BackupPolicy, Drive, BackupRecord, BackupRetentionPreview, PanelUpdateStatus, UpdateCheckerStatus, DiscordSettings, DiscordSettingsInput, ScheduledTask, Server, PerformanceCollectionMode, PerformanceSettings, SparkReport, ServerType, Mod, ModProvider, DNSRecord } from './types';
 
 export function isMock(): boolean {
   if (typeof window === 'undefined') return false;
@@ -95,6 +95,16 @@ let mockDiscordSettings: DiscordSettings = {
 const mockSparkReports: Record<string, SparkReport> = {};
 const mockPerformanceModes: Record<string, PerformanceCollectionMode> = {};
 let mockUpdateChecker: UpdateCheckerStatus = { enabled: false, running: false, timezone: 'UTC', servers: {} };
+const demoDefaultBackups = '/data/backups';
+let mockBackupDestination = demoDefaultBackups;
+function demoDrives(): Drive[] {
+  const gb = 1024 ** 3;
+  const drives = [
+    { path: '/data', device: '/dev/nvme0n1p2', fs_type: 'ext4', total_bytes: 500 * gb, used_bytes: 180 * gb, available_bytes: 310 * gb },
+    { path: '/mnt/backups', device: '/dev/sda1', fs_type: 'xfs', total_bytes: 4000 * gb, used_bytes: 950 * gb, available_bytes: 3050 * gb },
+  ];
+  return drives.map((drive) => ({ ...drive, read_only: false, holds_data: drive.path === '/data', holds_backups: mockBackupDestination.startsWith(`${drive.path}/`) }));
+}
 let mockCurseForgeConfigured = false;
 let mockPanelUpdate: PanelUpdateStatus = {
   build: { commit: '75f02c91d63c92478986b325ac5ddfde48f2cb31', built_at: '2026-10-28T03:30:00Z', dirty: false },
@@ -196,6 +206,7 @@ export function handleMockRequest<T>(path: string, init: RequestInit = {}): T | 
       runtime: 'docker', cpu_cores: 8, memory_total_bytes: 32 * 1024 ** 3,
       usage: { cpu_percent: 14.8, memory_bytes: 3.2 * 1024 ** 3, net_rx_bytes: 12582912, net_tx_bytes: 34603008, active_servers: 1 },
       disk: { path: '/data', total_bytes: 500 * 1024 ** 3, used_bytes: 180 * 1024 ** 3, available_bytes: 310 * 1024 ** 3 },
+      drives: demoDrives(),
     } as T;
   }
 
@@ -234,6 +245,11 @@ export function handleMockRequest<T>(path: string, init: RequestInit = {}): T | 
         configured: input.webhook_url === undefined ? mockDiscordSettings.configured : !!input.webhook_url.trim() };
     }
     return mockDiscordSettings as T;
+  }
+
+  if (path === '/api/settings/backup-destination') {
+    if (init.method === 'PUT') mockBackupDestination = JSON.parse(String(init.body)).path || demoDefaultBackups;
+    return { path: mockBackupDestination, default_path: demoDefaultBackups, custom: mockBackupDestination !== demoDefaultBackups, drives: demoDrives() } satisfies BackupDestination as T;
   }
 
   if (path === '/api/settings') {

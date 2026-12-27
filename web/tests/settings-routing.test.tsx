@@ -71,7 +71,7 @@ describe('App and user settings', () => {
 
   it.each([
     ['updates', 'Updates'], ['dns', 'DNS Providers'],
-    ['ports', 'Port Pool'], ['notifications', 'Notifications'],
+    ['ports', 'Port Pool'], ['storage', 'Storage'], ['notifications', 'Notifications'],
     ['curseforge', 'CurseForge'],
   ])('preserves the shared %s settings bookmark', async (tab, name) => {
     const router = renderSettings(`/settings?tab=${tab}`);

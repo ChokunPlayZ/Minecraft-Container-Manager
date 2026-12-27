@@ -14,6 +14,7 @@ import (
 
 	"github.com/mcm-panel/mcm/internal/backups"
 	"github.com/mcm-panel/mcm/internal/servers"
+	"github.com/mcm-panel/mcm/internal/storage"
 )
 
 func (s *Server) handleBackupServer(w http.ResponseWriter, r *http.Request) {
@@ -123,9 +124,9 @@ func (s *Server) handleUploadBackup(w http.ResponseWriter, r *http.Request) {
 		name = strings.TrimSuffix(header.Filename, filepath.Ext(header.Filename))
 		name = strings.TrimSuffix(name, ".tar")
 	}
-	storage := r.FormValue("storage")
+	target := r.FormValue("storage")
 
-	b, err := s.backups.UploadBackup(context.WithoutCancel(r.Context()), id, name, file, header.Size, storage)
+	b, err := s.backups.UploadBackup(context.WithoutCancel(r.Context()), id, name, file, header.Size, target)
 	if err != nil {
 		s.writeBackupErr(w, err)
 		return
@@ -281,12 +282,62 @@ func (s *Server) handleDownloadBackup(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *Server) handleBackupDestination(w http.ResponseWriter, r *http.Request) {
+	if s.backups == nil {
+		writeError(w, http.StatusServiceUnavailable, "backups_unavailable", "Backups are unavailable. Refresh to try again.")
+		return
+	}
+	if r.Method == http.MethodPut {
+		var body struct {
+			Path *string `json:"path"`
+		}
+		if err := decodeJSON(w, r, &body); err != nil || body.Path == nil {
+			writeError(w, http.StatusBadRequest, "invalid_request", "supply a path; an empty path selects the default folder")
+			return
+		}
+		if err := s.backups.SetDestination(r.Context(), *body.Path); err != nil {
+			s.writeBackupErr(w, err)
+			return
+		}
+	}
+	destination, err := s.backups.Destination(r.Context())
+	if err != nil {
+		s.writeBackupErr(w, err)
+		return
+	}
+	drives, drivesError := s.listDrives(r.Context())
+	writeJSON(w, http.StatusOK, struct {
+		backups.Destination
+		Drives      []storage.Drive `json:"drives"`
+		DrivesError string          `json:"drives_error,omitempty"`
+	}{destination, drives, drivesError})
+}
+
+// listDrives reports drive failures as text so they never hide other results.
+func (s *Server) listDrives(ctx context.Context) ([]storage.Drive, string) {
+	if s.backups == nil {
+		return []storage.Drive{}, ""
+	}
+	drives, err := s.backups.Drives(ctx)
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Printf("list drives: %v", err)
+		}
+		return []storage.Drive{}, "Drive usage is unavailable. Refresh to try again."
+	}
+	return drives, ""
+}
+
 func (s *Server) writeBackupErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, backups.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", "backup not found")
 	case errors.Is(err, backups.ErrInvalidPolicy):
 		writeError(w, http.StatusBadRequest, "invalid_retention", err.Error())
+	case errors.Is(err, backups.ErrInvalidDestination):
+		writeError(w, http.StatusBadRequest, "invalid_backup_destination", err.Error())
+	case errors.Is(err, backups.ErrDestinationUnavailable):
+		writeError(w, http.StatusServiceUnavailable, "backup_destination_unavailable", err.Error())
 	case errors.Is(err, backups.ErrBackupConflict):
 		writeError(w, http.StatusConflict, "backup_conflict", err.Error())
 	case errors.Is(err, backups.ErrInsufficientSpace):

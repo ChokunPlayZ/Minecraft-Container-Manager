@@ -56,6 +56,9 @@ type Backup struct {
 	Protected bool   `json:"protected"`
 	DeletedAt string `json:"deleted_at,omitempty"`
 	Warning   string `json:"warning,omitempty"`
+	// StorageDir is set when the archive went to a destination chosen in the
+	// panel; otherwise the configured backup directory holds it.
+	StorageDir string `json:"-"`
 }
 
 // BackupProgress represents the progress of an active backup operation.
@@ -127,6 +130,8 @@ type Store struct {
 	coordinate     func(context.Context, string, bool, func(context.Context, bool) error) error
 	shutdown       context.Context
 	freeSpace      func(path string) (int64, error)
+	isVolatile     func(dir string) (bool, error)
+	drives         *storage.Drives
 }
 
 // SetNotifier must be called before backup operations start.
@@ -156,6 +161,8 @@ func New(handle *sql.DB, cfg S3Config, dataDir string, backupDir ...string) *Sto
 		progress:    make(map[string]*BackupProgress),
 		subscribers: make(map[string][]chan BackupProgress),
 		freeSpace:   storage.AvailableBytes,
+		isVolatile:  storage.IsVolatile,
+		drives:      storage.NewDrives(),
 	}
 	if len(backupDir) > 0 && backupDir[0] != "" {
 		s.backupDir = filepath.Clean(backupDir[0])
@@ -171,41 +178,27 @@ func (s *Store) serverDataDir(serverID string) string {
 	return filepath.Join(s.dataDir, "servers", serverID)
 }
 
-// localBackupPath returns the on-disk file path for a local backup.
+// localBackupPath returns the file for a local backup in the configured
+// backup directory.
 func (s *Store) localBackupPath(serverID, backupID string) string {
-	return filepath.Join(s.backupDir, serverID, backupID+".tar.gz")
-}
-
-// existingLocalBackupPath also finds archives created before separate backup
-// media was configured. New writes always use backupDir.
-func (s *Store) existingLocalBackupPath(serverID, backupID string) (string, error) {
-	path := s.localBackupPath(serverID, backupID)
-	_, err := os.Stat(path)
-	legacy := filepath.Join(s.dataDir, "backups", serverID, backupID+".tar.gz")
-	if errors.Is(err, os.ErrNotExist) && path != legacy {
-		if _, legacyErr := os.Stat(legacy); legacyErr == nil || !errors.Is(legacyErr, os.ErrNotExist) {
-			return legacy, legacyErr
-		}
-	}
-	return path, err
+	return archivePath(s.backupDir, serverID, backupID)
 }
 
 // createTempArchive keeps staging on backup media, avoiding large archives on
 // the system's temporary filesystem and allowing atomic local publication.
-func (s *Store) createTempArchive() (*os.File, error) {
-	dir := filepath.Join(s.backupDir, ".tmp")
+func createTempArchive(backupDir string) (*os.File, error) {
+	dir := filepath.Join(backupDir, ".tmp")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("create backup staging directory: %w", err)
 	}
 	return os.CreateTemp(dir, "mcm-*.tar.gz")
 }
 
-func (s *Store) saveLocalArchive(serverID, backupID, archivePath string) error {
-	path := s.localBackupPath(serverID, backupID)
+func saveLocalArchive(path, stagedPath string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create local backup directory: %w", err)
 	}
-	if err := os.Rename(archivePath, path); err != nil {
+	if err := os.Rename(stagedPath, path); err != nil {
 		return fmt.Errorf("save local backup: %w", err)
 	}
 	return nil
@@ -253,7 +246,7 @@ func (s *Store) List(ctx context.Context, serverID string) ([]Backup, error) {
 
 func (s *Store) list(ctx context.Context, serverID string, trash bool) ([]Backup, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, server_id, name, COALESCE(size_bytes,0), COALESCE(location,''), status, created_at, protected, deleted_at FROM backups WHERE server_id = ? AND (deleted_at != '') = ? ORDER BY created_at DESC, rowid DESC`, serverID, trash)
+		`SELECT id, server_id, name, COALESCE(size_bytes,0), COALESCE(location,''), status, created_at, protected, deleted_at, storage_dir FROM backups WHERE server_id = ? AND (deleted_at != '') = ? ORDER BY created_at DESC, rowid DESC`, serverID, trash)
 	if err != nil {
 		return nil, err
 	}
@@ -262,7 +255,7 @@ func (s *Store) list(ctx context.Context, serverID string, trash bool) ([]Backup
 	out := []Backup{}
 	for rows.Next() {
 		var b Backup
-		if err := rows.Scan(&b.ID, &b.ServerID, &b.Name, &b.SizeBytes, &b.Location, &b.Status, &b.CreatedAt, &b.Protected, &b.DeletedAt); err != nil {
+		if err := rows.Scan(&b.ID, &b.ServerID, &b.Name, &b.SizeBytes, &b.Location, &b.Status, &b.CreatedAt, &b.Protected, &b.DeletedAt, &b.StorageDir); err != nil {
 			return nil, err
 		}
 		out = append(out, b)
@@ -274,8 +267,8 @@ func (s *Store) list(ctx context.Context, serverID string, trash bool) ([]Backup
 func (s *Store) Get(ctx context.Context, id string) (Backup, error) {
 	var b Backup
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, server_id, name, COALESCE(size_bytes,0), COALESCE(location,''), status, created_at, protected, deleted_at FROM backups WHERE id = ?`, id).
-		Scan(&b.ID, &b.ServerID, &b.Name, &b.SizeBytes, &b.Location, &b.Status, &b.CreatedAt, &b.Protected, &b.DeletedAt)
+		`SELECT id, server_id, name, COALESCE(size_bytes,0), COALESCE(location,''), status, created_at, protected, deleted_at, storage_dir FROM backups WHERE id = ?`, id).
+		Scan(&b.ID, &b.ServerID, &b.Name, &b.SizeBytes, &b.Location, &b.Status, &b.CreatedAt, &b.Protected, &b.DeletedAt, &b.StorageDir)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Backup{}, ErrNotFound
 	}
@@ -404,6 +397,10 @@ func (s *Store) backupLocked(ctx context.Context, serverID, name string, storage
 	if target == "s3" && s.client == nil {
 		return nil, ErrNotConfigured
 	}
+	custom, dir, err := s.writeDirs(ctx, target)
+	if err != nil {
+		return nil, err
+	}
 
 	if name == "" {
 		name = time.Now().UTC().Format("2006-01-02T15-04-05")
@@ -424,8 +421,8 @@ func (s *Store) backupLocked(ctx context.Context, serverID, name string, storage
 	})
 
 	if _, err := s.db.ExecContext(ctx,
-		`INSERT INTO backups (id, server_id, name, size_bytes, location, status, created_at) VALUES (?, ?, ?, 0, ?, ?, ?)`,
-		id, serverID, name, location, StatusPending, now); err != nil {
+		`INSERT INTO backups (id, server_id, name, size_bytes, location, status, created_at, storage_dir) VALUES (?, ?, ?, 0, ?, ?, ?, ?)`,
+		id, serverID, name, location, StatusPending, now, custom); err != nil {
 		s.SetProgress(serverID, BackupProgress{
 			ID:        id,
 			Operation: "backup",
@@ -437,7 +434,7 @@ func (s *Store) backupLocked(ctx context.Context, serverID, name string, storage
 		return nil, fmt.Errorf("insert backup record: %w", err)
 	}
 
-	backup := &Backup{ID: id, ServerID: serverID, Name: name, Location: location, Status: StatusPending, CreatedAt: now}
+	backup := &Backup{ID: id, ServerID: serverID, Name: name, Location: location, Status: StatusPending, CreatedAt: now, StorageDir: custom}
 	fail := func(err error) (*Backup, error) {
 		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		statusErr := s.SetStatus(writeCtx, id, StatusFailed)
@@ -457,18 +454,25 @@ func (s *Store) backupLocked(ctx context.Context, serverID, name string, storage
 		return backup, err
 	}
 
+	// Check inside the recorded backup so scheduled failures are reported too.
+	if custom != "" {
+		if err := s.checkDestination(custom); err != nil {
+			return fail(err)
+		}
+	}
+
 	// Release the server data and resume world saves before publishing the staged archive.
-	var archivePath string
-	err := s.withData(ctx, serverID, false, func(ctx context.Context, live bool) error {
+	var staged string
+	err = s.withData(ctx, serverID, false, func(ctx context.Context, live bool) error {
 		var archiveErr error
-		archivePath, archiveErr = s.archiveWorld(ctx, serverID, live)
+		staged, archiveErr = s.archiveWorld(ctx, serverID, dir, live)
 		if archiveErr != nil {
 			return fmt.Errorf("write backup archive: %w", archiveErr)
 		}
 		return nil
 	})
-	if archivePath != "" {
-		defer os.Remove(archivePath)
+	if staged != "" {
+		defer os.Remove(staged)
 	}
 	if err != nil {
 		return fail(err)
@@ -476,7 +480,7 @@ func (s *Store) backupLocked(ctx context.Context, serverID, name string, storage
 	if err := ctx.Err(); err != nil {
 		return fail(err)
 	}
-	stat, err := os.Stat(archivePath)
+	stat, err := os.Stat(staged)
 	if err != nil {
 		return fail(fmt.Errorf("stat backup archive: %w", err))
 	}
@@ -493,11 +497,11 @@ func (s *Store) backupLocked(ctx context.Context, serverID, name string, storage
 	})
 
 	if target == "local" {
-		if err := s.saveLocalArchive(serverID, id, archivePath); err != nil {
+		if err := saveLocalArchive(archivePath(dir, serverID, id), staged); err != nil {
 			return fail(fmt.Errorf("save local backup: %w", err))
 		}
 	} else {
-		f, err := os.Open(archivePath)
+		f, err := os.Open(staged)
 		if err != nil {
 			return fail(fmt.Errorf("open backup archive: %w", err))
 		}
@@ -598,6 +602,10 @@ func (s *Store) uploadBackupLocked(ctx context.Context, serverID, name string, r
 	if target == "s3" && s.client == nil {
 		return nil, ErrNotConfigured
 	}
+	custom, dir, err := s.writeDirs(ctx, target)
+	if err != nil {
+		return nil, err
+	}
 
 	if name == "" {
 		name = "uploaded-" + time.Now().UTC().Format("2006-01-02T15-04-05")
@@ -619,7 +627,13 @@ func (s *Store) uploadBackupLocked(ctx context.Context, serverID, name string, r
 		BytesTotal: size,
 	})
 
-	tmpFile, err := s.createTempArchive()
+	if custom != "" {
+		err = s.checkDestination(custom)
+	}
+	var tmpFile *os.File
+	if err == nil {
+		tmpFile, err = createTempArchive(dir)
+	}
 	if err != nil {
 		s.SetProgress(serverID, BackupProgress{ID: id, Operation: "upload", Stage: "failed", Percent: 100, Message: err.Error(), Error: err.Error()})
 		return nil, err
@@ -638,7 +652,7 @@ func (s *Store) uploadBackupLocked(ctx context.Context, serverID, name string, r
 	if err == nil {
 		if target == "local" {
 			if err = tmpFile.Close(); err == nil {
-				err = s.saveLocalArchive(serverID, id, tmpFile.Name())
+				err = saveLocalArchive(archivePath(dir, serverID, id), tmpFile.Name())
 			}
 		} else {
 			if _, err = tmpFile.Seek(0, io.SeekStart); err == nil {
@@ -656,8 +670,8 @@ func (s *Store) uploadBackupLocked(ctx context.Context, serverID, name string, r
 	}
 
 	if _, err := s.db.ExecContext(ctx,
-		`INSERT INTO backups (id, server_id, name, size_bytes, location, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		id, serverID, name, writtenSize, location, StatusCompleted, now); err != nil {
+		`INSERT INTO backups (id, server_id, name, size_bytes, location, status, created_at, storage_dir) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, serverID, name, writtenSize, location, StatusCompleted, now, custom); err != nil {
 		s.SetProgress(serverID, BackupProgress{ID: id, Operation: "upload", Stage: "failed", Percent: 100, Message: err.Error(), Error: err.Error()})
 		return nil, fmt.Errorf("insert backup record: %w", err)
 	}
@@ -670,6 +684,8 @@ func (s *Store) uploadBackupLocked(ctx context.Context, serverID, name string, r
 		Location:  location,
 		Status:    StatusCompleted,
 		CreatedAt: now,
+
+		StorageDir: custom,
 	}
 
 	cleanupMessage := "Backup uploaded successfully"
@@ -729,7 +745,7 @@ func (s *Store) restoreLocked(ctx context.Context, backupID string) error {
 	})
 
 	if strings.HasPrefix(b.Location, "local:") {
-		archivePath, err := s.existingLocalBackupPath(b.ServerID, b.ID)
+		archivePath, err := s.existingLocalBackupPath(ctx, b)
 		if err != nil {
 			s.SetProgress(b.ServerID, BackupProgress{
 				ID:        b.ID,
@@ -780,7 +796,7 @@ func (s *Store) restoreLocked(ctx context.Context, backupID string) error {
 	}
 	defer rc.Close()
 
-	out, err := s.createTempArchive()
+	out, err := createTempArchive(s.backupDir)
 	if err != nil {
 		s.SetProgress(b.ServerID, BackupProgress{
 			ID:        b.ID,
@@ -867,8 +883,9 @@ func (s *Store) deleteLocked(ctx context.Context, b Backup) error {
 		return fmt.Errorf("%w: protected or pending backups cannot be permanently deleted", ErrBackupConflict)
 	}
 	if strings.HasPrefix(b.Location, "local:") {
-		path, err := s.existingLocalBackupPath(b.ServerID, b.ID)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		path, err := s.existingLocalBackupPath(ctx, b)
+		// A failed backup left no archive, so a missing drive hides nothing.
+		if err != nil && !errors.Is(err, os.ErrNotExist) && !(b.Status == StatusFailed && errors.Is(err, ErrDestinationUnavailable)) {
 			return err
 		}
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -901,7 +918,7 @@ func (s *Store) OpenBackup(ctx context.Context, backupID string) (io.ReadCloser,
 	}
 
 	if strings.HasPrefix(b.Location, "local:") {
-		path, err := s.existingLocalBackupPath(b.ServerID, b.ID)
+		path, err := s.existingLocalBackupPath(ctx, b)
 		if err != nil {
 			return nil, 0, "", err
 		}
@@ -951,14 +968,14 @@ func (s *Store) enforceRetention(ctx context.Context, serverID string) error {
 }
 
 // archiveWorld tar.gz's the contents of a server data directory (excluding a
-// lock file) into a temporary file and returns its path.
-func (s *Store) archiveWorld(ctx context.Context, serverID string, live bool) (archivePath string, err error) {
+// lock file) into a temporary file under backupDir and returns its path.
+func (s *Store) archiveWorld(ctx context.Context, serverID, backupDir string, live bool) (archivePath string, err error) {
 	root, err := storage.OpenServer(s.dataDir, serverID)
 	if err != nil {
 		return "", err
 	}
 	defer root.Close()
-	f, err := s.createTempArchive()
+	f, err := createTempArchive(backupDir)
 	if err != nil {
 		return "", err
 	}

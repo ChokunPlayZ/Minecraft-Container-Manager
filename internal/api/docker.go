@@ -4,6 +4,9 @@ import (
 	"context"
 	"net/http"
 	"time"
+
+	"github.com/mcm-panel/mcm/internal/servers"
+	"github.com/mcm-panel/mcm/internal/storage"
 )
 
 // handleDockerStatus reports the reachability of the container runtime and the
@@ -28,5 +31,10 @@ func (s *Server) handleHostCapacity(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	writeJSON(w, http.StatusOK, s.servers.HostCapacity(ctx))
+	drives, drivesError := s.listDrives(ctx)
+	writeJSON(w, http.StatusOK, struct {
+		servers.HostResources
+		Drives      []storage.Drive `json:"drives"`
+		DrivesError string          `json:"drives_error,omitempty"`
+	}{s.servers.HostCapacity(ctx), drives, drivesError})
 }

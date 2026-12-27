@@ -59,7 +59,7 @@ func TestPermissionIsolationAndEscalation(t *testing.T) {
 		t.Fatal(err)
 	}
 	handler := New(Options{DB: store, Users: users, Sessions: sessions, Servers: servers.NewStore(store, nil, nil, 25565, 25575, t.TempDir(), ""), Backups: backups.New(store.DB, backups.S3Config{}, t.TempDir())})
-	for _, route := range []string{"GET /api/users", "GET /api/permissions", "GET /api/settings", "GET /api/notifications/discord", "GET /api/dns", "GET /api/system/capacity", "GET /api/panel/update", "GET /api/servers/two", "GET /api/servers/two/console", "GET /api/servers/one/export", "GET /api/servers/one/files", "POST /api/servers/one/start", "POST /api/servers/one/console/command", "POST /api/servers/one/players/Steve/command", "POST /api/servers/one/schedules", "POST /api/servers/one/mods", "POST /api/updates/check", "DELETE /api/servers/one", "PATCH /api/users/" + admin.ID} {
+	for _, route := range []string{"GET /api/users", "GET /api/permissions", "GET /api/settings", "GET /api/settings/backup-destination", "PUT /api/settings/backup-destination", "GET /api/notifications/discord", "GET /api/dns", "GET /api/system/capacity", "GET /api/panel/update", "GET /api/servers/two", "GET /api/servers/two/console", "GET /api/servers/one/export", "GET /api/servers/one/files", "POST /api/servers/one/start", "POST /api/servers/one/console/command", "POST /api/servers/one/players/Steve/command", "POST /api/servers/one/schedules", "POST /api/servers/one/mods", "POST /api/updates/check", "DELETE /api/servers/one", "PATCH /api/users/" + admin.ID} {
 		method, path, _ := strings.Cut(route, " ")
 		rr := permissionRequest(t, handler, token, method, path, `{"email":"hijack@example.test"}`)
 		if rr.Code != http.StatusForbidden {

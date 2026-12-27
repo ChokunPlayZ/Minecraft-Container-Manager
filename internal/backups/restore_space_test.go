@@ -23,7 +23,7 @@ func TestRestoreNeedsFreeDiskSpace(t *testing.T) {
 	if err := os.WriteFile(level, []byte("snapshot"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	archivePath, err := s.archiveWorld(ctx, serverID, false)
+	archivePath, err := s.archiveWorld(ctx, serverID, s.backupDir, false)
 	if err != nil {
 		t.Fatalf("archive: %v", err)
 	}

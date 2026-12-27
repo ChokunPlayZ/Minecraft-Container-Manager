@@ -3,17 +3,9 @@ import { useEffect, useState } from 'react';
 import { api } from '../api/client';
 import type { HostCapacity as Capacity } from '../api/types';
 import { formatBytes } from '../lib/formatters';
+import { DriveUsageList, UsageMeter } from './drive-usage';
 import { Button } from './ui/button';
 import { Skeleton } from './ui/skeleton';
-
-function UsageMeter({ value, label }: { value: number | null; label: string }) {
-  if (value === null) return <div className="mt-3 h-1 rounded-full bg-muted" />;
-  const percent = Math.min(100, Math.max(0, value));
-  return <div role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}
-    className="mt-3 h-1 overflow-hidden rounded-full bg-muted">
-    <div className={`h-full rounded-full transition-[width] duration-300 ${percent > 90 ? 'bg-destructive' : 'bg-primary'}`} style={{ width: `${percent}%` }} />
-  </div>;
-}
 
 export function HostCapacity() {
   const [capacity, setCapacity] = useState<Capacity | null>(null);
@@ -46,6 +38,7 @@ export function HostCapacity() {
   // Failed refreshes must not leave old readings labeled Live.
   const usage = error ? null : capacity?.usage;
   const disk = error ? null : capacity?.disk;
+  const drives = error ? [] : capacity?.drives ?? [];
   const cpu = usage?.cpu_percent ?? null;
   const memoryPercent = usage && capacity && capacity.memory_total_bytes > 0 ? usage.memory_bytes / capacity.memory_total_bytes * 100 : null;
   const diskPercent = disk && disk.total_bytes > 0 ? disk.used_bytes / disk.total_bytes * 100 : null;
@@ -93,9 +86,11 @@ export function HostCapacity() {
         <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground"><span>Total received / sent</span><span>{usageState}</span></div>
       </div>
     </div>}
-    {(error || capacity?.runtime_error || capacity?.usage_error || capacity?.disk_error) && <p role="status" className="mt-3 text-xs leading-5 text-destructive">
-      {error ? 'Host resources could not be refreshed. Refresh to try again.' : [capacity?.runtime_error, capacity?.usage_error, capacity?.disk_error].filter(Boolean).join(' ')}
+    {(error || capacity?.runtime_error || capacity?.usage_error || capacity?.disk_error || capacity?.drives_error) && <p role="status" className="mt-3 text-xs leading-5 text-destructive">
+      {error ? 'Host resources could not be refreshed. Refresh to try again.' : [capacity?.runtime_error, capacity?.usage_error, capacity?.disk_error, capacity?.drives_error].filter(Boolean).join(' ')}
     </p>}
     <p className="mt-3 text-xs leading-5 text-muted-foreground">CPU, memory, and network show managed server usage. Disk space is for the filesystem containing {disk?.path ? <code className="break-all">{disk.path}</code> : 'the data directory'}.</p>
+    {/* A single drive is already covered by the data disk above. */}
+    {(drives.length > 1 || drives.some((drive) => !drive.holds_data)) && <div className="mt-5"><h3 className="mb-3 text-sm font-semibold">All drives</h3><DriveUsageList drives={drives} /></div>}
   </section>;
 }

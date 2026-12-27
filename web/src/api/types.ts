@@ -134,6 +134,30 @@ export interface ServerStatus {
   rebuild_reasons?: string[];
 }
 
+export interface Drive {
+  /** Mount point. */
+  path: string;
+  device: string;
+  fs_type: string;
+  total_bytes: number;
+  used_bytes: number;
+  available_bytes: number;
+  read_only: boolean;
+  holds_data: boolean;
+  holds_backups: boolean;
+  error?: string;
+}
+
+export interface BackupDestination {
+  path: string;
+  default_path: string;
+  custom: boolean;
+  /** Set when the chosen drive is missing or not responding. */
+  error?: string;
+  drives: Drive[];
+  drives_error?: string;
+}
+
 export interface HostCapacity {
   runtime: 'docker' | 'podman' | '';
   cpu_cores: number;
@@ -154,6 +178,8 @@ export interface HostCapacity {
   runtime_error?: string;
   usage_error?: string;
   disk_error?: string;
+  drives?: Drive[];
+  drives_error?: string;
 }
 
 export interface ServerStats {

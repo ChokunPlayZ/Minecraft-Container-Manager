@@ -1,8 +1,9 @@
 import { usePermissions } from '../lib/auth';
 import { createFileRoute, redirect } from '@tanstack/react-router';
-import { Bell, Flame, Globe, Network, RefreshCw } from 'lucide-react';
+import { Bell, Flame, Globe, HardDrive, Network, RefreshCw } from 'lucide-react';
 import { AppShell } from '../components/app-shell';
 import { RequireAuth } from '../components/require-auth';
+import { BackupDestinationSettings } from '../components/backup-destination-settings';
 import { SettingsTabs } from '../components/settings-tabs';
 import { DNSSettingsCard } from '../components/dns-settings';
 import { PortPoolSettingsCard } from '../components/port-pool-settings';
@@ -15,6 +16,7 @@ const tabs = [
   { id: 'updates', label: 'Updates', icon: RefreshCw },
   { id: 'dns', label: 'DNS Providers', icon: Globe },
   { id: 'ports', label: 'Port Pool', icon: Network },
+  { id: 'storage', label: 'Storage', icon: HardDrive },
   { id: 'notifications', label: 'Notifications', icon: Bell },
   { id: 'curseforge', label: 'CurseForge', icon: Flame },
 ] as const;
@@ -63,6 +65,8 @@ function AppSettingsRoute() {
             <div className="max-w-3xl"><DNSSettingsCard /></div>
           ) : activeTab === 'updates' ? (
             <div className="max-w-3xl space-y-6">{can('panel.update') && <PanelUpdateSettings />}{can('updates.manage') && <UpdateCheckerSettings />}</div>
+          ) : activeTab === 'storage' ? (
+            <div className="max-w-3xl"><BackupDestinationSettings /></div>
           ) : activeTab === 'notifications' ? (
             <div className="max-w-3xl"><DiscordNotificationSettings /></div>
           ) : activeTab === 'curseforge' ? (

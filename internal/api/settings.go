@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/mcm-panel/mcm/internal/backups"
 	"github.com/mcm-panel/mcm/internal/curseforge"
 	"github.com/mcm-panel/mcm/internal/notifications"
 	"github.com/mcm-panel/mcm/internal/servers"
@@ -49,6 +50,10 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, ok := body.Settings[servers.UpdateCheckerEnabledKey]; ok {
 		writeError(w, http.StatusBadRequest, "invalid_request", "use the update checker settings endpoint")
+		return
+	}
+	if _, ok := body.Settings[backups.DestinationKey]; ok {
+		writeError(w, http.StatusBadRequest, "invalid_request", "use the backup destination settings endpoint")
 		return
 	}
 	if value, ok := body.Settings["backup_storage_type"]; ok && value != "local" && value != "s3" {

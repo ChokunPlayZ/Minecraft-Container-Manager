@@ -294,8 +294,28 @@ the data path and let MCM recreate them in the new engine.
 
 ### Separate backup media
 
-Local server backups can use a different disk or a mounted network share.
-Mount it on the host and give the service user write access to a dedicated
+Open **App Settings → Storage** to see the space on every drive and to choose
+where new local backups are saved. Mount the drive first and give the user that
+runs the panel write access to it, then select **Use for backups** or enter an
+absolute folder path. The panel creates the last folder if it is missing and
+adds a `.mcm-backup-destination` file to it. Keep that file: when it is absent,
+the panel treats the drive as disconnected and fails local backups instead of
+writing to the disk underneath the mount point. It also keeps the records of
+backups on that drive until the drive returns. If a drive is lost for good, save
+the destination at the same path again to be able to delete those records.
+
+This choice overrides `MCM_BACKUP_DIR` for new local backups. Existing archives
+stay where they are and remain available. After moving archives by hand, choose
+the new folder in Storage so the panel can find them. S3 staging files keep
+using `MCM_BACKUP_DIR`.
+
+A panel running in a container sees only the drives mounted into it, and rejects
+folders on the container's own temporary storage. For those installs, set the
+backup directory with `mcmctl` or Compose as described below, which also mounts
+it.
+
+To set the default directory at installation instead, mount the disk or network
+share on the host and give the service user write access to a dedicated
 directory, then install with:
 
 ```sh
@@ -327,9 +347,9 @@ restores, and retention cleanup. To move them, stop the panel and copy the
 server-ID directories into the new backup directory, preserving filenames;
 the database records need no changes. Keep the database backed up too: the
 archive list and server associations are stored there. When changing from
-one custom backup path to another, copy those archives to the new path as
-well; automatic lookup only checks the current path and the original
-`MCM_DATA_DIR/backups` location.
+one `MCM_BACKUP_DIR` to another, copy those archives to the new path as
+well; automatic lookup only checks the current path, the destination chosen in
+Storage, and the original `MCM_DATA_DIR/backups` location.
 
 Ensure the media is mounted before starting the panel. For systemd services,
 add host mount dependencies as appropriate so a missing mount does not send

@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/mcm-panel/mcm/internal/docker"
+	"github.com/mcm-panel/mcm/internal/storage"
 )
 
 type HostResources struct {
@@ -28,20 +29,14 @@ type HostUsage struct {
 	ActiveServers int      `json:"active_servers"`
 }
 
-// DataDisk describes the filesystem containing MCM_DATA_DIR, including free
-// blocks available to the panel's user, which may exclude reserved space.
-type DataDisk struct {
-	Path           string `json:"path"`
-	TotalBytes     uint64 `json:"total_bytes"`
-	UsedBytes      uint64 `json:"used_bytes"`
-	AvailableBytes uint64 `json:"available_bytes"`
-}
+// DataDisk describes the filesystem containing MCM_DATA_DIR.
+type DataDisk = storage.DiskUsage
 
 // HostCapacity keeps data-directory disk reporting independent of the runtime:
 // an unreachable daemon must not hide the remaining space on the data disk.
 func (s *Store) HostCapacity(ctx context.Context) HostResources {
 	result := HostResources{}
-	disk, err := dataDiskSpace(s.dataDir)
+	disk, err := storage.DiskSpace(s.dataDir)
 	if err != nil {
 		result.DiskError = "Data directory disk space is unavailable. Check the data directory and its permissions."
 	} else {

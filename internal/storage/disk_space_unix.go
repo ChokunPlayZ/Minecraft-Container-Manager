@@ -20,3 +20,22 @@ func AvailableBytes(path string) (int64, error) {
 	}
 	return int64(blocks * size), nil
 }
+
+// DiskSpace reports the size and usage of the filesystem that holds path.
+func DiskSpace(path string) (DiskUsage, error) {
+	var stat syscall.Statfs_t
+	if err := syscall.Statfs(path, &stat); err != nil {
+		return DiskUsage{}, err
+	}
+	if stat.Blocks == 0 || stat.Bsize <= 0 {
+		return DiskUsage{}, errSizeUnreported
+	}
+	blocks := uint64(stat.Blocks)
+	free := min(uint64(stat.Bfree), blocks)
+	available := min(uint64(stat.Bavail), free)
+	blockSize := uint64(stat.Bsize)
+	return DiskUsage{
+		Path: path, TotalBytes: blocks * blockSize,
+		UsedBytes: (blocks - free) * blockSize, AvailableBytes: available * blockSize,
+	}, nil
+}

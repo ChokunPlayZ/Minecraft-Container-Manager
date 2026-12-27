@@ -298,6 +298,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/updates/settings", s.requirePermission("updates.manage", s.wrapJSON(s.handlePutUpdateChecker)))
 	s.mux.HandleFunc("POST /api/updates/check", s.requirePermission("updates.manage", s.wrapJSON(s.handleCheckUpdates)))
 	s.mux.HandleFunc("PUT /api/settings", s.requirePermission("settings.manage", s.wrapJSON(s.handlePutSettings)))
+	s.mux.HandleFunc("GET /api/settings/backup-destination", s.requirePermission("settings.manage", s.wrapJSON(s.handleBackupDestination)))
+	s.mux.HandleFunc("PUT /api/settings/backup-destination", s.requirePermission("settings.manage", s.wrapJSON(s.handleBackupDestination)))
 	s.mux.HandleFunc("GET /api/docker/status", s.requirePermission("system.read", s.wrapJSON(s.handleDockerStatus)))
 	s.mux.HandleFunc("GET /api/runtime/status", s.requirePermission("system.read", s.wrapJSON(s.handleDockerStatus)))
 
