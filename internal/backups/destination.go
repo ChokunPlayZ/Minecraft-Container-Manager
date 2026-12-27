@@ -95,6 +95,10 @@ func (s *Store) SetDestination(ctx context.Context, path string) error {
 // prepareDestination creates at most the last folder, so a mistyped or
 // unmounted drive is reported instead of being created on the system disk.
 func (s *Store) prepareDestination(path string) (string, error) {
+	// Checked before access, so nobody is told how to open up a boot partition.
+	if err := s.checkDrive(path); err != nil {
+		return "", err
+	}
 	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", fmt.Errorf("%w: %s does not exist. Mount the drive first, or create that folder", ErrInvalidDestination, filepath.Dir(path))
@@ -110,10 +114,9 @@ func (s *Store) prepareDestination(path string) (string, error) {
 	} else if _, err := os.Lstat(dir); err == nil {
 		return "", fmt.Errorf("%w: %s is a link to a folder that does not exist", ErrInvalidDestination, dir)
 	}
-	if fsType, err := s.fsType(dir); err != nil {
-		return "", fmt.Errorf("check backup drive: %w", err)
-	} else if storage.IsVolatile(fsType) {
-		return "", fmt.Errorf("%w: %s is on temporary storage that is erased with the container or at restart. Choose a folder on a mounted drive; if the panel runs in a container, mount the drive into it first", ErrInvalidDestination, dir)
+	// Links may have led to another drive.
+	if err := s.checkDrive(dir); err != nil {
+		return "", err
 	}
 	// Checking the parent as well keeps a rejected folder from being created.
 	servers := filepath.Join(s.dataDir, "servers")
@@ -136,6 +139,20 @@ func (s *Store) prepareDestination(path string) (string, error) {
 		return "", s.destinationAccessError(dir, err)
 	}
 	return dir, nil
+}
+
+// checkDrive rejects filesystems that must not hold backups.
+func (s *Store) checkDrive(dir string) error {
+	filesystem, err := s.filesystem(dir)
+	switch {
+	case err != nil:
+		return fmt.Errorf("check backup drive: %w", err)
+	case filesystem.Boot:
+		return fmt.Errorf("%w: %s is on the server's boot partition. Filling it can stop the server from starting or updating. Choose a folder on another drive", ErrInvalidDestination, dir)
+	case filesystem.Volatile:
+		return fmt.Errorf("%w: %s is on temporary storage that is erased with the container or at restart. Choose a folder on a mounted drive; if the panel runs in a container, mount the drive into it first", ErrInvalidDestination, dir)
+	}
+	return nil
 }
 
 // checkDestination confirms that the drive holding dir is mounted. The deadline

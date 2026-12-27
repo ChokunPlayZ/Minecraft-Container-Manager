@@ -54,7 +54,7 @@ describe('Host resources', () => {
   });
 
   it('lists every drive when there is more than the data disk', async () => {
-    const data = { path: '/', device: '/dev/sda2', fs_type: 'ext4', total_bytes: 1000, used_bytes: 360, available_bytes: 600, read_only: false, holds_data: true, holds_backups: false };
+    const data = { path: '/', device: '/dev/sda2', fs_type: 'ext4', total_bytes: 1000, used_bytes: 360, available_bytes: 600, read_only: false, boot: false, holds_data: true, holds_backups: false };
     vi.spyOn(api, 'hostCapacity').mockResolvedValue({ ...capacity, drives: [data,
       { ...data, path: '/mnt/usb', device: '/dev/sdb1', used_bytes: 950, available_bytes: 50, holds_data: false, holds_backups: true },
       { ...data, path: '/mnt/nas', device: 'nas:/share', total_bytes: 0, holds_data: false, error: 'This drive is not responding.' }] });

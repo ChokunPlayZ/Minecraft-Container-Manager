@@ -5,7 +5,7 @@ import { api, ApiError } from '../src/api/client';
 import type { BackupDestination, Drive } from '../src/api/types';
 import { BackupDestinationSettings } from '../src/components/backup-destination-settings';
 
-const data: Drive = { path: '/', device: '/dev/sda2', fs_type: 'ext4', total_bytes: 1000, used_bytes: 400, available_bytes: 500, read_only: false, holds_data: true, holds_backups: true };
+const data: Drive = { path: '/', device: '/dev/sda2', fs_type: 'ext4', total_bytes: 1000, used_bytes: 400, available_bytes: 500, read_only: false, boot: false, holds_data: true, holds_backups: true };
 const usb: Drive = { ...data, path: '/mnt/usb', device: '/dev/sdb1', holds_data: false, holds_backups: false };
 const initial: BackupDestination = { path: '/data/backups', default_path: '/data/backups', custom: false, drives: [data, usb, { ...usb, path: '/mnt/iso', read_only: true }] };
 const custom: BackupDestination = { ...initial, path: '/mnt/usb/mcm-backups', custom: true, drives: [{ ...data, holds_backups: false }, { ...usb, holds_backups: true }] };
@@ -43,6 +43,15 @@ describe('backup destination settings', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Save destination' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('The panel cannot write to that folder.');
     expect(input).toHaveValue('/mnt/locked');
+  });
+
+  it('lists boot partitions without offering them for backups', async () => {
+    vi.spyOn(api, 'getBackupDestination').mockResolvedValue({ ...initial, drives: [data, usb, { ...usb, path: '/boot/efi', boot: true }] });
+    render(<BackupDestinationSettings />);
+    expect(await screen.findByText('/boot/efi')).toBeInTheDocument();
+    expect(screen.getByText('Boot')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Use /mnt/usb for backups' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Use /boot/efi for backups' })).not.toBeInTheDocument();
   });
 
   it('offers the command that grants access', async () => {

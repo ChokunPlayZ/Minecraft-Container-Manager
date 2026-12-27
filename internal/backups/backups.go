@@ -130,7 +130,7 @@ type Store struct {
 	coordinate     func(context.Context, string, bool, func(context.Context, bool) error) error
 	shutdown       context.Context
 	freeSpace      func(path string) (int64, error)
-	fsType         func(dir string) (string, error)
+	filesystem     func(dir string) (storage.Filesystem, error)
 	drives         *storage.Drives
 }
 
@@ -161,7 +161,7 @@ func New(handle *sql.DB, cfg S3Config, dataDir string, backupDir ...string) *Sto
 		progress:    make(map[string]*BackupProgress),
 		subscribers: make(map[string][]chan BackupProgress),
 		freeSpace:   storage.AvailableBytes,
-		fsType:      storage.FSType,
+		filesystem:  storage.FilesystemOf,
 		drives:      storage.NewDrives(),
 	}
 	if len(backupDir) > 0 && backupDir[0] != "" {

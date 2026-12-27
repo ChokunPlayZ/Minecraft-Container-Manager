@@ -300,6 +300,7 @@ backups** or enter an absolute folder path. If the panel's account cannot write
 there, the page names that account and, where one command can fix it, shows the
 command to run on the server. FAT, exFAT, NTFS, and SMB drives take their owner
 from the `uid=` mount option instead, and NFS shares from the file server.
+Boot partitions (`/boot`, `/boot/efi`, `/efi`) are listed but cannot be chosen.
 
 The panel creates the last folder if it is missing and
 adds a `.mcm-backup-destination` file to it. Keep that file: when it is absent,

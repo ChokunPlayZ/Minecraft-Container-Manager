@@ -16,7 +16,7 @@ func openDestinationStore(t *testing.T) *Store {
 	t.Helper()
 	s, _ := openTestStore(t)
 	// Test directories are often on tmpfs or a container's overlay.
-	s.fsType = func(string) (string, error) { return "ext4", nil }
+	s.filesystem = func(string) (storage.Filesystem, error) { return storage.Filesystem{Type: "ext4"}, nil }
 	return s
 }
 
@@ -186,7 +186,27 @@ func TestSetDestinationRejectsUnusableFolders(t *testing.T) {
 			t.Errorf("rejected folder was created: %s", path)
 		}
 	}
-	s.fsType = func(string) (string, error) { return "tmpfs", nil }
+	boot, link := filepath.Join(base, "boot"), filepath.Join(base, "to-boot")
+	if err := os.Mkdir(boot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(boot, link); err != nil {
+		t.Fatal(err)
+	}
+	s.filesystem = func(dir string) (storage.Filesystem, error) {
+		return storage.Filesystem{Type: "vfat", Boot: strings.HasPrefix(dir, boot)}, nil
+	}
+	for _, path := range []string{filepath.Join(boot, "mcm"), filepath.Join(boot, "missing", "mcm"), filepath.Join(link, "mcm")} {
+		if err := s.SetDestination(ctx, path); !errors.Is(err, ErrInvalidDestination) || !strings.Contains(err.Error(), "boot partition") {
+			t.Errorf("boot partition %s: %v", path, err)
+		}
+	}
+	if entries, err := os.ReadDir(boot); err != nil || len(entries) != 0 {
+		t.Errorf("wrote to the boot partition: %v, %v", entries, err)
+	}
+	s.filesystem = func(string) (storage.Filesystem, error) {
+		return storage.Filesystem{Type: "tmpfs", Volatile: true}, nil
+	}
 	if err := s.SetDestination(ctx, filepath.Join(base, "temporary")); !errors.Is(err, ErrInvalidDestination) {
 		t.Errorf("temporary storage accepted: %v", err)
 	}

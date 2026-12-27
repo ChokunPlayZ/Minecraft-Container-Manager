@@ -103,7 +103,7 @@ function demoDrives(): Drive[] {
     { path: '/data', device: '/dev/nvme0n1p2', fs_type: 'ext4', total_bytes: 500 * gb, used_bytes: 180 * gb, available_bytes: 310 * gb },
     { path: '/mnt/backups', device: '/dev/sda1', fs_type: 'xfs', total_bytes: 4000 * gb, used_bytes: 950 * gb, available_bytes: 3050 * gb },
   ];
-  return drives.map((drive) => ({ ...drive, read_only: false, holds_data: drive.path === '/data', holds_backups: mockBackupDestination.startsWith(`${drive.path}/`) }));
+  return drives.map((drive) => ({ ...drive, read_only: false, boot: false, holds_data: drive.path === '/data', holds_backups: mockBackupDestination.startsWith(`${drive.path}/`) }));
 }
 let mockCurseForgeConfigured = false;
 let mockPanelUpdate: PanelUpdateStatus = {

@@ -129,3 +129,29 @@ func TestMountOfUsesDeepestVisibleMount(t *testing.T) {
 		}
 	}
 }
+
+func TestBootPartitionsAreRecognized(t *testing.T) {
+	d := testDrives(t, `1 0 8:2 / / rw - ext4 /dev/sda2 rw
+2 1 8:1 / /boot rw - ext4 /dev/sda1 rw
+3 2 8:3 / /boot/efi rw - vfat /dev/sda3 rw
+4 1 8:17 / /mnt/boot rw - ext4 /dev/sdb1 rw
+5 1 8:33 / /bootleg rw - ext4 /dev/sdc1 rw
+`, func(path string) (DiskUsage, error) { return DiskUsage{Path: path, TotalBytes: 1}, nil })
+	for path, want := range map[string]bool{
+		"/": false, "/data": false, "/boot": true, "/boot/mcm": true, "/boot/efi/mcm": true, "/mnt/boot/mcm": false, "/bootleg/mcm": false,
+	} {
+		if got, err := filesystemOf(d.table, path); err != nil || got.Boot != want {
+			t.Errorf("%s = %+v, %v; want boot %v", path, got, err, want)
+		}
+	}
+	for path, want := range map[string]bool{"/efi": true, "/boot/firmware": true, "/": false} {
+		if isBootMount(path) != want {
+			t.Errorf("isBootMount(%s) != %v", path, want)
+		}
+	}
+	// Without its own partition, /boot is an ordinary folder of the root drive.
+	d = testDrives(t, "1 0 8:2 / / rw - ext4 /dev/sda2 rw\n", nil)
+	if got, err := filesystemOf(d.table, "/boot/mcm"); err != nil || got.Boot {
+		t.Errorf("folder on root = %+v, %v", got, err)
+	}
+}

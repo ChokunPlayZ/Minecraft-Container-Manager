@@ -14,7 +14,7 @@ export function UsageMeter({ value, label }: { value: number | null; label: stri
 export function DriveUsageList({ drives, action }: { drives: Drive[]; action?: (drive: Drive) => ReactNode }) {
   return <ul aria-label="Drives" className="divide-y rounded-lg border bg-card">
     {drives.map((drive) => {
-      const uses = [drive.holds_data && 'Server data', drive.holds_backups && 'Local backups', drive.read_only && 'Read-only'].filter(Boolean);
+      const uses = [drive.boot && 'Boot', drive.holds_data && 'Server data', drive.holds_backups && 'Local backups', drive.read_only && 'Read-only'].filter(Boolean);
       return <li key={drive.path} className="flex flex-wrap items-center gap-x-6 gap-y-3 px-4 py-3.5 sm:px-5">
         <div className="min-w-0 flex-1 basis-64">
           <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">

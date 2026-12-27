@@ -143,6 +143,8 @@ export interface Drive {
   used_bytes: number;
   available_bytes: number;
   read_only: boolean;
+  /** A boot or EFI partition, which must not hold backups. */
+  boot: boolean;
   holds_data: boolean;
   holds_backups: boolean;
   error?: string;

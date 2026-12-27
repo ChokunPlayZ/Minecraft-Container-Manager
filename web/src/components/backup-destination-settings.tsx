@@ -110,7 +110,7 @@ export function BackupDestinationSettings() {
       <CardContent>
         {destination.drives_error ? <p role="alert" className="text-sm text-destructive">{destination.drives_error}</p>
           : destination.drives.length === 0 ? <p className="text-sm text-muted-foreground">No drives were found.</p>
-          : <DriveUsageList drives={destination.drives} action={(drive) => <Button variant="outline" size="sm" aria-label={`Use ${drive.path} for backups`} disabled={busy || drive.read_only || Boolean(drive.error) || drive.holds_backups}
+          : <DriveUsageList drives={destination.drives} action={(drive) => !drive.boot && <Button variant="outline" size="sm" aria-label={`Use ${drive.path} for backups`} disabled={busy || drive.read_only || Boolean(drive.error) || drive.holds_backups}
               onClick={() => { setPath(suggestedFolder(drive)); setMessage(null); setError(null); setCommand(null); input.current?.focus(); }}>{drive.holds_backups ? 'In use' : 'Use for backups'}</Button>} />}
       </CardContent>
     </Card>}

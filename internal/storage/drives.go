@@ -32,6 +32,7 @@ type Drive struct {
 	Device       string `json:"device"`
 	FSType       string `json:"fs_type"`
 	ReadOnly     bool   `json:"read_only"`
+	Boot         bool   `json:"boot"`
 	HoldsData    bool   `json:"holds_data"`
 	HoldsBackups bool   `json:"holds_backups"`
 	Error        string `json:"error,omitempty"`
@@ -126,6 +127,7 @@ func (d *Drives) List(dataDir, backupDir string) ([]Drive, error) {
 			if !ok {
 				return
 			}
+			drive.Boot = isBootMount(drive.Path)
 			drive.HoldsData = device == dataMount.device
 			drive.HoldsBackups = device == backupMount.device
 			mu.Lock()
@@ -201,23 +203,36 @@ func (d *Drives) measureFirst(candidates []mount) (Drive, bool) {
 	return Drive{}, false
 }
 
-// FSType returns the type of the filesystem holding dir. Platforms without a
-// Linux mount table report an empty type.
-func FSType(dir string) (string, error) {
-	mounts, err := readMounts(mountTable)
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	m, _ := mountOf(mounts, dir)
-	return m.fsType, nil
+// isBootMount reports whether a mount point is a standard place for a boot or
+// EFI system partition, such as /boot, /boot/efi, /boot/firmware, or /efi. A
+// /boot folder on the root filesystem has no mount of its own.
+func isBootMount(path string) bool {
+	return within(path, "/boot") || within(path, "/efi")
 }
 
-// IsVolatile reports whether files on this type of filesystem disappear with
-// the panel's container or a reboot.
-func IsVolatile(fsType string) bool { return volatileFS[fsType] }
+// Filesystem describes the filesystem holding a folder. Volatile files
+// disappear with the panel's container or a reboot.
+type Filesystem struct {
+	Type     string
+	Volatile bool
+	Boot     bool
+}
+
+// FilesystemOf returns the filesystem holding dir. Platforms without a Linux
+// mount table report an empty one.
+func FilesystemOf(dir string) (Filesystem, error) { return filesystemOf(mountTable, dir) }
+
+func filesystemOf(table, dir string) (Filesystem, error) {
+	mounts, err := readMounts(table)
+	if errors.Is(err, fs.ErrNotExist) {
+		return Filesystem{}, nil
+	}
+	if err != nil {
+		return Filesystem{}, err
+	}
+	m, ok := mountOf(mounts, dir)
+	return Filesystem{Type: m.fsType, Volatile: volatileFS[m.fsType], Boot: ok && isBootMount(m.path)}, nil
+}
 
 func mountOf(mounts []mount, path string) (mount, bool) {
 	var best mount

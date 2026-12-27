@@ -59,8 +59,8 @@ func (s *Store) destinationAccessError(dir string, err error) error {
 		blocked = filepath.Dir(pathErr.Path)
 	}
 	// An unknown type only means less specific advice.
-	fsType, _ := s.fsType(dir)
-	return accessAdvice(currentAccount(), dir, blocked, fsType)
+	filesystem, _ := s.filesystem(dir)
+	return accessAdvice(currentAccount(), dir, blocked, filesystem.Type)
 }
 
 // accessAdvice explains how to let the account use dir. blocked is a folder
