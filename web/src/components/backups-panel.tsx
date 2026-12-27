@@ -241,6 +241,7 @@ export function BackupsPanel({ server }: { server: Server }) {
 
   async function manage(action: 'recover' | 'purge' | 'protect', backup: BackupRecord) {
     if (action === 'purge' && !await confirm(`Permanently delete “${backup.name}”? Its archive will be removed from storage. This cannot be undone.`, { title: 'Permanently delete backup', confirmLabel: 'Delete permanently', destructive: true })) return;
+    if (action === 'protect' && backup.protected && !await confirm(`Remove protection from “${backup.name}”? It can then be moved to trash, and automatic cleanup may remove it if it exceeds this server’s retention limits.`, { title: 'Remove backup protection', confirmLabel: 'Remove protection', destructive: true })) return;
     setDeleting(backup.id); setError(null); setMessage(null);
     try {
       if (action === 'recover') await api.recoverBackup(backup.id);

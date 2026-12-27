@@ -104,7 +104,23 @@ describe('backup trash and protection', () => {
     expect(screen.getByRole('button', { name: 'Move to trash' })).toBeDisabled();
     expect(screen.getByLabelText(`Select ${backup.name}`)).toBeDisabled();
     await userEvent.click(screen.getByRole('button', { name: 'Unprotect backup' }));
+    let dialog = await screen.findByRole('dialog', { name: 'Remove backup protection' });
+    expect(dialog).toHaveTextContent('automatic cleanup may remove it');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(protect).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: 'Unprotect backup' }));
+    dialog = await screen.findByRole('dialog', { name: 'Remove backup protection' });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Remove protection' }));
     await waitFor(() => expect(protect).toHaveBeenCalledWith(backup.id, false));
+  });
+
+  it('protects a backup without asking for confirmation', async () => {
+    vi.spyOn(api, 'listBackups').mockResolvedValue({ backups: [backup] });
+    const protect = vi.spyOn(api, 'protectBackup').mockResolvedValue({ ok: true });
+    renderWithAdmin(<BackupsPanel server={server} />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Protect backup' }));
+    await waitFor(() => expect(protect).toHaveBeenCalledWith(backup.id, true));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
   it('bulk selection skips protected snapshots and refreshes after a partial failure', async () => {
