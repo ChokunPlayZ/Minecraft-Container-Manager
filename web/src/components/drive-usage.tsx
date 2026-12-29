@@ -11,12 +11,12 @@ export function UsageMeter({ value, label }: { value: number | null; label: stri
   </div>;
 }
 
-export function DriveUsageList({ drives, action }: { drives: Drive[]; action?: (drive: Drive) => ReactNode }) {
+export function DriveUsageList({ drives, action, compact = false }: { drives: Drive[]; compact?: boolean; action?: (drive: Drive) => ReactNode }) {
   return <ul aria-label="Drives" className="divide-y rounded-lg border bg-card">
     {drives.map((drive) => {
       const uses = [drive.boot && 'Boot', drive.holds_data && 'Server data', drive.holds_backups && 'Local backups', drive.read_only && 'Read-only'].filter(Boolean);
-      return <li key={drive.path} className="flex flex-wrap items-center gap-x-6 gap-y-3 px-4 py-3.5 sm:px-5">
-        <div className="min-w-0 flex-1 basis-64">
+      return <li key={drive.path} className={`flex flex-wrap items-center gap-x-6 gap-y-3 ${compact ? 'px-3 py-2' : 'px-4 py-3.5 sm:px-5'}`}>
+        <div className={`min-w-0 flex-1 basis-64 ${compact ? 'grid gap-y-1 [&>div]:mt-0' : ''}`}>
           <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
             <p className="min-w-0 text-sm font-medium"><code className="break-all">{drive.path}</code>{uses.length > 0 && <span className="ml-2 text-xs font-medium text-primary">{uses.join(' · ')}</span>}</p>
             {!drive.error && <p className="text-sm tabular-nums"><strong className="font-semibold">{formatBytes(drive.available_bytes)}</strong> <span className="text-xs text-muted-foreground">free</span></p>}

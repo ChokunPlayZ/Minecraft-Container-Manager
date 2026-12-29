@@ -341,7 +341,7 @@ The authenticated API exposes `GET`/`PUT /api/notifications/discord` and `POST /
 ### 📦 S3-Compatible Backups & Scheduling
 - **Dedicated Backup Manager**: Open Backups to select a server, manage archives, search by name, filter by local or S3 storage, and open its Schedules tab to manage automatic backups. The server's Backups tab remains available.
 - **Separate Backup Media**: Choose another drive or mounted share for local backups in **App Settings → Storage**, or set the default directory with `MCM_BACKUP_DIR`. Existing local archives remain accessible, and backups fail with a clear error when the chosen drive is disconnected.
-- **Drive Usage**: See the free space on every drive the panel can access on the dashboard and in **App Settings → Storage**.
+- **Drive Usage**: The dashboard shows free space on accessible drives except boot and EFI partitions. **App Settings → Storage** lists all drives, including those partitions.
 - **Object Store Integration**: Archive server data directories to compressed `.tar.gz` archives stored in any S3-compatible object store (AWS S3, MinIO, Cloudflare R2, DigitalOcean Spaces).
 - **Automated Scheduling & Retention**: Configure backups in Schedules and set each server’s count, age, and trash expiry limits in **Backups → Retention**. Preview cleanup before running it, protect important snapshots, and recover removed backups from **Trash**.
 - **Instant Restore**: One-click in-place snapshot restoration.
