@@ -19,9 +19,9 @@ import {
   Terminal,
   Trash2,
 } from 'lucide-react';
-import { api, ApiError } from '../api/client';
+import { api, ApiError, FileConflictError } from '../api/client';
 import { usePermissions } from '../lib/auth';
-import type { Server } from '../api/types';
+import type { FileContent, Server } from '../api/types';
 import {
   decodeDesignerValue,
   deletePropertyFromLines,
@@ -35,6 +35,8 @@ import {
   serializeProperties,
   updatePropertyInLines,
 } from '../lib/server-properties';
+import { restoreFormat, toEditorText } from '../lib/text-format';
+import { FileConflictDialog } from './file-conflict-dialog';
 import { MotdDesigner } from './motd-designer';
 import { ProxyConfigEditor } from './proxy-config-editor';
 import { Badge } from './ui/badge';
@@ -72,19 +74,21 @@ const CATEGORY_ICONS: Record<PropertyCategory, typeof Sparkles> = {
   custom: Sliders,
 };
 
-export function PropertiesEditor({ server }: { server: Server }) {
+type Props = { server: Server; onDirtyChange?: (dirty: boolean) => void };
+
+export function PropertiesEditor({ server, onDirtyChange }: Props) {
   if (
     server.server_type === 'velocity' ||
     server.server_type === 'waterfall' ||
     server.server_type === 'bungeecord'
   ) {
     // Keyed so that switching servers drops edits and in-flight responses.
-    return <ProxyConfigEditor key={server.id} server={server} />;
+    return <ProxyConfigEditor key={server.id} server={server} onDirtyChange={onDirtyChange} />;
   }
-  return <MinecraftPropertiesEditor key={server.id} server={server} />;
+  return <MinecraftPropertiesEditor key={server.id} server={server} onDirtyChange={onDirtyChange} />;
 }
 
-function MinecraftPropertiesEditor({ server }: { server: Server }) {
+function MinecraftPropertiesEditor({ server, onDirtyChange }: Props) {
   const canEdit = usePermissions()('servers.edit', server.id);
   const { confirm, dialog } = useModal();
   const [rawContent, setRawContent] = useState('');
@@ -94,6 +98,8 @@ function MinecraftPropertiesEditor({ server }: { server: Server }) {
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [revision, setRevision] = useState('');
+  const [conflict, setConflict] = useState<FileContent | null>(null);
   const [saved, setSaved] = useState(false);
 
   // View & Filter States
@@ -117,6 +123,7 @@ function MinecraftPropertiesEditor({ server }: { server: Server }) {
       setInitialContent(content);
       setParsedLines(parseProperties(content));
       setExists(props.exists);
+      setRevision(props.revision);
       setLoaded(true);
       setSaved(false);
     } catch (err) {
@@ -141,6 +148,10 @@ function MinecraftPropertiesEditor({ server }: { server: Server }) {
     }
     return serializeProperties(parsedLines) !== initialContent;
   }, [viewMode, rawContent, initialContent, parsedLines]);
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+    return () => onDirtyChange?.(false);
+  }, [isDirty, onDirtyChange]);
 
   const handleModeChange = (newMode: 'interactive' | 'raw') => {
     if (newMode === viewMode) return;
@@ -204,20 +215,31 @@ function MinecraftPropertiesEditor({ server }: { server: Server }) {
     setNewVal('');
   };
 
-  async function save() {
+  const draft = viewMode === 'raw' ? rawContent : serializeProperties(parsedLines);
+
+  function showSaved(content: string, savedRevision: string) {
+    setRawContent(content);
+    setInitialContent(content);
+    setParsedLines(parseProperties(content));
+    setExists(true);
+    setRevision(savedRevision);
+    setConflict(null);
+  }
+
+  async function save(expectedRevision = revision) {
     setBusy(true);
     setError(null);
     setSaved(false);
     try {
-      const contentToSave =
-        viewMode === 'raw' ? rawContent : serializeProperties(parsedLines);
-      const props = await api.saveProperties(server.id, contentToSave);
-      setRawContent(props.content);
-      setInitialContent(props.content);
-      setParsedLines(parseProperties(props.content));
-      setExists(true);
+      const props = await api.saveProperties(server.id, draft, expectedRevision);
+      showSaved(props.content, props.revision);
       setSaved(true);
     } catch (err) {
+      if (err instanceof FileConflictError) {
+        setConflict(err.current);
+        setError(conflict ? 'The file changed again. Review the updated comparison before saving.' : null);
+        return;
+      }
       setError(err instanceof ApiError ? err.detail : 'Failed to save server.properties');
     } finally {
       setBusy(false);
@@ -322,6 +344,18 @@ function MinecraftPropertiesEditor({ server }: { server: Server }) {
 
       <CardContent className="space-y-4">
         {dialog}
+        {conflict && (
+          <FileConflictDialog
+            key={conflict.revision}
+            current={{ ...conflict, content: toEditorText(conflict.content) }}
+            content={toEditorText(draft)}
+            busy={busy}
+            error={error}
+            onCancel={() => { setConflict(null); setError(null); }}
+            onReload={() => { showSaved(conflict.content, conflict.revision); setError(null); }}
+            onOverwrite={() => void save(conflict.revision)}
+          />
+        )}
         {!canEdit && (
           <p className="text-xs text-muted-foreground">
             Read-only. Changing these settings requires the Edit configuration permission.
@@ -337,7 +371,7 @@ function MinecraftPropertiesEditor({ server }: { server: Server }) {
           </div>
         )}
 
-        {error && (
+        {error && !conflict && (
           <div className="rounded-md border border-destructive/30 bg-destructive/10 p-2.5 text-xs text-destructive flex items-center gap-2">
             <AlertCircle className="h-4 w-4 shrink-0" />
             <span>{error}</span>
@@ -653,12 +687,12 @@ function MinecraftPropertiesEditor({ server }: { server: Server }) {
             </div>
             <Textarea
               className="min-h-[380px] font-mono text-xs leading-relaxed whitespace-pre bg-card/60"
-              value={rawContent}
+              value={toEditorText(rawContent)}
               spellCheck={false}
               readOnly={!canEdit}
               onChange={(e) => {
                 setSaved(false);
-                setRawContent(e.target.value);
+                setRawContent(restoreFormat(initialContent, e.target.value));
               }}
               placeholder="# Minecraft server properties"
             />

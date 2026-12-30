@@ -203,8 +203,8 @@ describe('NBT entry points', () => {
     expect(nbtApi.read).toHaveBeenCalledWith('one', 'level.dat');
     expect(textRead).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole('button', { name: 'Back to browser' }));
-    expect(screen.queryByRole('button', { name: 'Open custom.bin as NBT' })).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'Open level.dat as NBT' }));
+    await userEvent.click(screen.getByRole('button', { name: 'More actions for level.dat' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Open as NBT' }));
     await waitFor(() => expect(nbtApi.read).toHaveBeenCalledTimes(2));
     expect(nbtApi.read).toHaveBeenLastCalledWith('one', 'level.dat');
   });
@@ -224,7 +224,6 @@ describe('NBT entry points', () => {
     const user = userEvent.setup();
     render(<FileManager server={server} />);
     const file = await screen.findByRole('button', { name });
-    expect(screen.queryByRole('button', { name: `Open ${name} as NBT` }) !== null).toBe(supported);
     await user.pointer({ target: file, keys: '[MouseRight]' });
     const menu = await screen.findByRole('menu', { name: `Actions for ${name}` });
     expect(within(menu).queryByRole('menuitem', { name: 'Open as NBT' }) !== null).toBe(supported);

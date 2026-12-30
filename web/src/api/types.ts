@@ -627,6 +627,7 @@ export interface ServerProperties {
   exists: boolean;
   file_name?: string;
   server_type?: string;
+  revision: string;
 }
 
 export interface FileEntry {
@@ -646,6 +647,36 @@ export interface FileContent {
   content: string;
   revision: string;
   exists: boolean;
+}
+
+export interface FileVersion {
+  id: number;
+  revision: string;
+  size_bytes: number;
+  saved_at: string;
+  /** This version matches the file on the server. */
+  current: boolean;
+}
+
+export type FileConflictPolicy = 'fail' | 'keep_both' | 'replace';
+
+/** The result for one item of a copy, move, trash or restore request. */
+export interface FileOutcome {
+  path: string;
+  target?: string;
+  trash_id?: string;
+  replaced_trash_id?: string;
+  status: 'done' | 'conflict' | 'failed';
+  code?: string;
+  message?: string;
+}
+
+export interface TrashEntry {
+  id: string;
+  path: string;
+  is_directory: boolean;
+  size_bytes: number;
+  deleted_at: string;
 }
 
 export interface ServerLogFile {

@@ -3,13 +3,20 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, ApiError, FileConflictError } from '../src/api/client';
-import type { FileContent, Server } from '../src/api/types';
+import type { FileContent, FileOutcome, Server } from '../src/api/types';
 import { FileManager } from '../src/components/file-manager';
 import { FileConflictDialog } from '../src/components/file-conflict-dialog';
 
 const server = { id: 'server-1' } as Server;
 const entry = { name: 'config.yml', is_directory: false, size_bytes: 10, modified_at: '2026-10-27T00:00:00Z' };
 const snapshot = (content: string, revision = 'opened', exists = true): FileContent => ({ path: 'config.yml', content, revision, exists });
+const done = (path: string, extra: Partial<FileOutcome> = {}): FileOutcome => ({ path, status: 'done', trash_id: `trash-${path}`, ...extra });
+const trashOf = (results: (path: string) => FileOutcome = done) => vi.spyOn(api, 'trashFiles').mockImplementation(async (_id, paths) => ({ results: paths.map(results) }));
+type User = ReturnType<typeof userEvent.setup>;
+async function save(user: User) {
+  await user.click(screen.getByRole('button', { name: 'Review changes' }));
+  await user.click(await screen.findByRole('button', { name: 'Save file' }));
+}
 const conflict = (content: string, revision = 'external', exists = true) => new FileConflictError('File changed', snapshot(content, revision, exists));
 
 beforeEach(() => {
@@ -55,12 +62,12 @@ describe('FileManager context menus', () => {
   });
 
   it('keeps deletion behind its existing confirmation', async () => {
-    const remove = vi.spyOn(api, 'deleteFile').mockResolvedValue({ ok: true });
+    const remove = trashOf();
     const user = userEvent.setup();
     render(<FileManager server={server} />);
     await user.pointer({ target: await screen.findByRole('button', { name: 'config.yml' }), keys: '[MouseRight]' });
-    await user.click(screen.getByRole('menuitem', { name: 'Delete' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Delete file' });
+    await user.click(screen.getByRole('menuitem', { name: 'Move to trash' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Move to trash' });
     expect(remove).not.toHaveBeenCalled();
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     expect(remove).not.toHaveBeenCalled();
@@ -70,7 +77,7 @@ describe('FileManager context menus', () => {
     const user = userEvent.setup();
     renderWithUser(<FileManager server={server} />, { ...adminUser, role: 'viewer', permissions: ['files.read'] });
     await user.pointer({ target: await screen.findByRole('button', { name: 'config.yml' }), keys: '[MouseRight]' });
-    for (const name of ['Archive as zip', 'Rename', 'Delete']) {
+    for (const name of ['Archive as zip', 'Copy to…', 'Move to…', 'Rename', 'Move to trash']) {
       expect(screen.getByRole('menuitem', { name })).toHaveAttribute('aria-disabled', 'true');
     }
     expect(screen.getByRole('menuitem', { name: 'Download' })).not.toHaveAttribute('aria-disabled');
@@ -110,7 +117,7 @@ const selectionEntries = ['config.yml', 'server.properties', 'level.dat', 'plugi
 }));
 
 function expectSelected(...names: string[]) {
-  for (const checkbox of screen.getAllByRole('checkbox', { name: /^Select / })) {
+  for (const checkbox of screen.getAllByRole('checkbox', { name: /^Select (?!all )/ })) {
     const label = checkbox.getAttribute('aria-label');
     if (!label) continue;
     const name = label.slice('Select '.length);
@@ -186,7 +193,7 @@ describe('FileManager multi-selection', () => {
     await user.pointer({ target: first, keys: '[MouseRight]' });
     const menu = await screen.findByRole('menu', { name: 'Actions for 2 selected items' });
     expect(within(menu).getByRole('menuitem', { name: 'Zip selected (2)' })).toBeInTheDocument();
-    expect(within(menu).getByRole('menuitem', { name: 'Delete selected (2)' })).toBeInTheDocument();
+    expect(within(menu).getByRole('menuitem', { name: 'Move to trash (2)' })).toBeInTheDocument();
     expect(within(menu).queryByRole('menuitem', { name: 'Rename' })).not.toBeInTheDocument();
     await user.keyboard('{Escape}');
     expectSelected('config.yml', 'server.properties');
@@ -207,7 +214,7 @@ describe('FileManager multi-selection', () => {
     await user.keyboard('{Escape}');
     await user.pointer({ target: screen.getByLabelText('File browser'), keys: '[MouseRight]' });
     const menu = await screen.findByRole('menu', { name: 'Folder actions' });
-    expect(within(menu).getByRole('menuitem', { name: 'Delete selected (4)' })).toBeInTheDocument();
+    expect(within(menu).getByRole('menuitem', { name: 'Move to trash (4)' })).toBeInTheDocument();
     await user.keyboard('{Escape}');
     expectSelected(...selectionEntries.map((entry) => entry.name));
   });
@@ -236,15 +243,15 @@ describe('FileManager batch deletion', () => {
   });
 
   it('confirms the selected files once and keeps the selection when canceled', async () => {
-    const remove = vi.spyOn(api, 'deleteFile').mockResolvedValue({ ok: true });
+    const remove = trashOf();
     const user = userEvent.setup();
     render(<FileManager server={server} />);
     const first = await screen.findByRole('button', { name: 'config.yml' });
     fireEvent.click(first, { ctrlKey: true });
     fireEvent.click(screen.getByRole('button', { name: 'server.properties' }), { ctrlKey: true });
     await user.pointer({ target: first, keys: '[MouseRight]' });
-    await user.click(screen.getByRole('menuitem', { name: 'Delete selected (2)' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Delete selected items' });
+    await user.click(screen.getByRole('menuitem', { name: 'Move to trash (2)' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Move to trash' });
     expect(dialog).toHaveTextContent('config.yml');
     expect(dialog).toHaveTextContent('server.properties');
     expect(remove).not.toHaveBeenCalled();
@@ -254,71 +261,63 @@ describe('FileManager batch deletion', () => {
   });
 
   it('deletes selected files in the current directory and refreshes once', async () => {
-    const remove = vi.spyOn(api, 'deleteFile').mockResolvedValue({ ok: true });
+    const remove = trashOf();
     vi.mocked(api.listFiles).mockImplementation(async (_id, path) => ({ path: path ?? '', entries: path ? selectionEntries.slice(0, 2) : [selectionEntries[3]] }));
     const user = userEvent.setup();
     render(<FileManager server={server} />);
     await user.click(await screen.findByRole('button', { name: 'plugins' }));
     await screen.findByRole('button', { name: 'config.yml' });
     await user.click(screen.getByRole('checkbox', { name: 'Select all (2)' }));
-    await user.click(screen.getByRole('button', { name: 'Delete selected (2)' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Delete selected items' });
+    await user.click(screen.getByRole('button', { name: 'Move to trash (2)' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Move to trash' });
     vi.mocked(api.listFiles).mockResolvedValue({ path: 'plugins', entries: [] });
     const loads = vi.mocked(api.listFiles).mock.calls.length;
-    await user.click(within(dialog).getByRole('button', { name: 'Delete 2 items' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Move 2 items' }));
     await screen.findByText('Empty folder');
-    expect(remove.mock.calls).toEqual([[server.id, 'plugins/config.yml'], [server.id, 'plugins/server.properties']]);
+    expect(remove.mock.calls).toEqual([[server.id, ['plugins/config.yml', 'plugins/server.properties']]]);
     expect(api.listFiles).toHaveBeenCalledTimes(loads + 1);
-    expect(screen.getByRole('button', { name: 'Delete selected (0)' })).toBeDisabled();
+    expect(screen.queryByRole('group', { name: 'Selected items' })).not.toBeInTheDocument();
   });
 
-  it('continues after failures and keeps only failed items selected for retry', async () => {
-    const remove = vi.spyOn(api, 'deleteFile').mockImplementation(async (_id, path) => {
-      if (path === 'server.properties') throw new ApiError(403, 'Permission denied');
-      return { ok: true };
-    });
+  it('reports items that could not be deleted', async () => {
+    const remove = trashOf((path) => path === 'server.properties' ? { path, status: 'failed', message: 'Permission denied' } : done(path));
     const user = userEvent.setup();
     render(<FileManager server={server} />);
     await screen.findByRole('button', { name: 'config.yml' });
     await user.click(screen.getByRole('checkbox', { name: 'Select all (4)' }));
-    await user.click(screen.getByRole('button', { name: 'Delete selected (4)' }));
-    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete 4 items' }));
+    await user.click(screen.getByRole('button', { name: 'Move to trash (4)' }));
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Move 4 items' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not delete 1 of 4 items. server.properties: Permission denied');
-    expect(remove).toHaveBeenCalledTimes(4);
-    expect(remove).toHaveBeenCalledWith(server.id, 'plugins');
-    expectSelected('server.properties');
-    expect(screen.getByRole('button', { name: 'Delete selected (1)' })).toBeEnabled();
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('status')).toHaveTextContent('Moved 3 items to the trash.');
   });
 
   it('keeps the directory and selection stable while a batch is being deleted', async () => {
-    let finishDelete!: (result: { ok: boolean }) => void;
-    vi.spyOn(api, 'deleteFile').mockImplementationOnce(() => new Promise((resolve) => { finishDelete = resolve; })).mockResolvedValue({ ok: true });
+    let finishDelete!: (result: { results: FileOutcome[] }) => void;
+    vi.spyOn(api, 'trashFiles').mockReturnValue(new Promise((resolve) => { finishDelete = resolve; }));
     const user = userEvent.setup();
     render(<FileManager server={server} />);
     await screen.findByRole('button', { name: 'config.yml' });
     await user.click(screen.getByRole('checkbox', { name: 'Select all (4)' }));
-    await user.click(screen.getByRole('button', { name: 'Delete selected (4)' }));
-    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Delete 4 items' }));
-    for (const name of ['plugins', 'config.yml', 'server root', 'Refresh', 'Delete selected (4)']) {
+    await user.click(screen.getByRole('button', { name: 'Move to trash (4)' }));
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Move 4 items' }));
+    for (const name of ['plugins', 'config.yml', 'server root', 'Refresh', 'Move to trash (4)']) {
       expect(screen.getByRole('button', { name })).toBeDisabled();
     }
     expect(screen.getByRole('checkbox', { name: 'Select all (4)' })).toBeDisabled();
-    finishDelete({ ok: true });
+    finishDelete({ results: selectionEntries.map(({ name }) => done(name)) });
     await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled());
   });
 
   it.each([false, true])('preserves an open editor unless its deletion succeeds (success: %s)', async (succeeds) => {
-    const remove = vi.spyOn(api, 'deleteFile').mockImplementation(async () => {
-      if (!succeeds) throw new ApiError(403, 'Permission denied');
-      return { ok: true };
-    });
+    const remove = trashOf((path) => succeeds ? done(path) : { path, status: 'failed', message: 'Permission denied' });
     const { user, editor } = await openAndEdit();
     fireEvent.click(screen.getByRole('button', { name: 'server.properties' }), { ctrlKey: true });
-    await user.click(screen.getByRole('button', { name: 'Delete selected (2)' }));
-    const dialog = await screen.findByRole('dialog', { name: 'Delete selected items' });
+    await user.click(screen.getByRole('button', { name: 'Move to trash (2)' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Move to trash' });
     expect(dialog).toHaveTextContent('Unsaved changes in "config.yml" will also be discarded.');
-    await user.click(within(dialog).getByRole('button', { name: 'Delete 2 items' }));
-    await waitFor(() => expect(remove).toHaveBeenCalledTimes(2));
+    await user.click(within(dialog).getByRole('button', { name: 'Move 2 items' }));
+    await waitFor(() => expect(remove).toHaveBeenCalledWith(server.id, ['config.yml', 'server.properties']));
     if (succeeds) {
       await waitFor(() => expect(screen.queryByRole('textbox', { name: 'File content' })).not.toBeInTheDocument());
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
@@ -334,11 +333,11 @@ describe('FileManager batch deletion', () => {
     renderWithUser(<FileManager server={server} />, { ...adminUser, role: 'custom', permissions: ['servers.view', 'files.read', 'files.write'] });
     const first = await screen.findByRole('button', { name: 'config.yml' });
     await user.click(screen.getByRole('checkbox', { name: 'Select all (4)' }));
-    expect(screen.getByRole('button', { name: 'Zip (4)' })).toBeEnabled();
-    expect(screen.getByRole('button', { name: 'Delete selected (4)' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Zip selected (4)' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Move to trash (4)' })).toBeDisabled();
     await user.pointer({ target: first, keys: '[MouseRight]' });
     expect(screen.getByRole('menuitem', { name: 'Zip selected (4)' })).not.toHaveAttribute('aria-disabled');
-    expect(screen.getByRole('menuitem', { name: 'Delete selected (4)' })).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getByRole('menuitem', { name: 'Move to trash (4)' })).toHaveAttribute('aria-disabled', 'true');
   });
 });
 
@@ -355,18 +354,20 @@ async function openAndEdit() {
 describe('FileManager save conflicts', () => {
   it('saves with the opened revision, then uses the saved revision on the next save', async () => {
     const write = vi.spyOn(api, 'writeFileContent').mockResolvedValue({ ...entry, revision: 'saved' });
-    const { user } = await openAndEdit();
-    await user.click(screen.getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(screen.queryByText('unsaved')).not.toBeInTheDocument());
+    const { user, editor } = await openAndEdit();
+    await save(user);
+    await waitFor(() => expect(screen.queryByText('Unsaved changes')).not.toBeInTheDocument());
     expect(write).toHaveBeenCalledWith(server.id, 'config.yml', 'pvp: false\nplayers: 20', 'opened');
-    await user.click(screen.getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(write).toHaveBeenLastCalledWith(server.id, 'config.yml', 'pvp: false\nplayers: 20', 'saved'));
+    expect(screen.getByRole('button', { name: 'Review changes' })).toBeDisabled();
+    fireEvent.change(editor, { target: { value: 'pvp: false' } });
+    await save(user);
+    await waitFor(() => expect(write).toHaveBeenLastCalledWith(server.id, 'config.yml', 'pvp: false', 'saved'));
   });
 
   it('compares both versions and keeps edits when dismissed with Escape', async () => {
     const write = vi.spyOn(api, 'writeFileContent').mockRejectedValue(conflict('pvp: true\nplayers: 50'));
     const { user, editor } = await openAndEdit();
-    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await save(user);
     const dialog = await screen.findByRole('dialog', { name: 'File changed on server' });
     expect(within(dialog).getByText('pvp: false')).toBeInTheDocument();
     expect(within(dialog).getByText('players: 50')).toBeInTheDocument();
@@ -374,20 +375,21 @@ describe('FileManager save conflicts', () => {
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(editor).toHaveValue('pvp: false\nplayers: 20');
-    expect(screen.getByText('unsaved')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Save' })).toHaveFocus();
+    expect(screen.getByText('Unsaved changes')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Review changes' })).toHaveFocus();
   });
 
   it('loads the reviewed server version without saving over it', async () => {
     const write = vi.spyOn(api, 'writeFileContent').mockRejectedValueOnce(conflict('server edits')).mockResolvedValue({ ...entry, revision: 'next' });
     const { user, editor } = await openAndEdit();
-    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await save(user);
     await user.click(await screen.findByRole('button', { name: 'Use server version' }));
     expect(editor).toHaveValue('server edits');
-    expect(screen.queryByText('unsaved')).not.toBeInTheDocument();
+    expect(screen.queryByText('Unsaved changes')).not.toBeInTheDocument();
     expect(write).toHaveBeenCalledTimes(1);
-    await user.click(screen.getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(write).toHaveBeenLastCalledWith(server.id, 'config.yml', 'server edits', 'external'));
+    fireEvent.change(editor, { target: { value: 'server edits, extended' } });
+    await save(user);
+    await waitFor(() => expect(write).toHaveBeenLastCalledWith(server.id, 'config.yml', 'server edits, extended', 'external'));
   });
 
   it('checks the reviewed revision on overwrite and shows a newer conflict again', async () => {
@@ -396,7 +398,7 @@ describe('FileManager save conflicts', () => {
       .mockRejectedValueOnce(conflict('second external version', 'external-2'))
       .mockResolvedValue({ ...entry, revision: 'saved' });
     const { user, editor } = await openAndEdit();
-    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await save(user);
     await user.click(await screen.findByRole('button', { name: 'Overwrite server file' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('The file changed again.');
     expect(screen.getByText('second external version')).toBeInTheDocument();
@@ -405,24 +407,24 @@ describe('FileManager save conflicts', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(write).toHaveBeenLastCalledWith(server.id, 'config.yml', 'pvp: false\nplayers: 20', 'external-2');
     expect(editor).toHaveValue('pvp: false\nplayers: 20');
-    expect(screen.queryByText('unsaved')).not.toBeInTheDocument();
+    expect(screen.queryByText('Unsaved changes')).not.toBeInTheDocument();
   });
 
   it('preserves the comparison and local edits when an overwrite fails', async () => {
     vi.spyOn(api, 'writeFileContent').mockRejectedValueOnce(conflict('external')).mockRejectedValue(new ApiError(403, 'Permission denied'));
     const { user, editor } = await openAndEdit();
-    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await save(user);
     await user.click(await screen.findByRole('button', { name: 'Overwrite server file' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Permission denied');
     await user.click(screen.getByRole('button', { name: 'Keep editing' }));
     expect(editor).toHaveValue('pvp: false\nplayers: 20');
-    expect(screen.getByText('unsaved')).toBeInTheDocument();
+    expect(screen.getByText('Unsaved changes')).toBeInTheDocument();
   });
 
   it('requires review before recreating a deleted file', async () => {
     const write = vi.spyOn(api, 'writeFileContent').mockRejectedValueOnce(conflict('', '', false)).mockResolvedValue({ ...entry, revision: 'restored' });
     const { user } = await openAndEdit();
-    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await save(user);
     expect(await screen.findByText(/This file was deleted/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Use server version' })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Recreate file' }));
@@ -433,12 +435,13 @@ describe('FileManager save conflicts', () => {
     const write = vi.spyOn(api, 'writeFileContent').mockRejectedValue(conflict('existing file'));
     const user = userEvent.setup();
     render(<FileManager server={server} />);
-    await user.click(screen.getByRole('button', { name: 'New file' }));
-    const name = within(screen.getByRole('dialog')).getByRole('textbox');
+    await user.click(screen.getByRole('button', { name: 'New' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'New file' }));
+    const name = within(await screen.findByRole('dialog', { name: 'New file' })).getByRole('textbox');
     await user.clear(name);
     await user.type(name, 'config.yml{Enter}');
     fireEvent.change(screen.getByRole('textbox', { name: 'File content' }), { target: { value: 'new content' } });
-    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await save(user);
     expect(await screen.findByRole('dialog', { name: 'File changed on server' })).toBeInTheDocument();
     expect(write).toHaveBeenCalledWith(server.id, 'config.yml', 'new content', '');
   });
@@ -448,13 +451,15 @@ describe('FileManager save conflicts', () => {
     render(<FileManager server={server} />);
     fireEvent.click(await screen.findByRole('button', { name: 'config.yml' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Cannot read file');
-    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Review changes' })).toBeDisabled();
     expect(screen.getByRole('textbox', { name: 'File content' })).toBeDisabled();
   });
 
-  it('keeps unsaved edits when the same file is selected again and discard is canceled', async () => {
+  it('keeps unsaved edits when the file is opened again or closing it is canceled', async () => {
     const { user, editor } = await openAndEdit();
     await user.click(screen.getByRole('button', { name: 'config.yml' }));
+    expect(editor).toHaveValue('pvp: false\nplayers: 20');
+    await user.click(screen.getByRole('button', { name: 'Close config.yml' }));
     const dialog = await screen.findByRole('dialog', { name: 'Discard changes' });
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     expect(editor).toHaveValue('pvp: false\nplayers: 20');
@@ -535,18 +540,19 @@ describe('FileManager late responses', () => {
     vi.mocked(api.listFiles).mockImplementation((_id, path) => Promise.resolve(path === 'plugins'
       ? { path, entries: [file('plugin.yml')] }
       : { path: '', entries: [entry, folder('plugins')] }));
-    const save = deferred<Awaited<ReturnType<typeof api.writeFileContent>>>();
-    vi.spyOn(api, 'writeFileContent').mockReturnValue(save.promise);
+    const pending = deferred<Awaited<ReturnType<typeof api.writeFileContent>>>();
+    vi.spyOn(api, 'writeFileContent').mockReturnValue(pending.promise);
     const user = userEvent.setup();
     render(<FileManager server={server} />);
     await user.click(await screen.findByRole('button', { name: 'config.yml' }));
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
-    await user.click(screen.getByRole('button', { name: 'Save' }));
-    await user.click(screen.getByRole('button', { name: 'plugins' }));
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'File content' })).toBeEnabled());
+    fireEvent.change(screen.getByRole('textbox', { name: 'File content' }), { target: { value: 'edited' } });
+    await save(user);
+    fireEvent.click(screen.getByRole('button', { name: 'plugins' }));
     await screen.findByRole('button', { name: 'plugin.yml' });
-    await act(async () => save.resolve({ ...entry, revision: 'next' }));
+    await act(async () => pending.resolve({ ...entry, revision: 'next' }));
     expect(screen.getByRole('button', { name: 'plugin.yml' })).toBeInTheDocument();
-    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    expect(screen.queryByText('Loading folder…')).not.toBeInTheDocument();
   });
 });
 
@@ -571,7 +577,8 @@ describe('FileManager Go up', () => {
 
 describe('FileManager renaming the open file', () => {
   async function renameTo(user: ReturnType<typeof userEvent.setup>, row: string, next: string) {
-    await user.click(within(screen.getByLabelText(row, { selector: 'div' })).getByRole('button', { name: 'Rename' }));
+    await user.click(screen.getByRole('button', { name: `More actions for ${row}` }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Rename' }));
     const dialog = await screen.findByRole('dialog', { name: 'Rename item' });
     const input = within(dialog).getByRole('textbox');
     await user.clear(input);
@@ -601,8 +608,7 @@ describe('FileManager renaming the open file', () => {
     await screen.findByLabelText(row, { selector: 'div' });
     await renameTo(user, row, next);
     expect(editor).toHaveValue('edited');
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
-    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await save(user);
     expect(write).toHaveBeenCalledWith(server.id, expected, 'edited', 'opened');
   });
 
@@ -612,11 +618,13 @@ describe('FileManager renaming the open file', () => {
     const user = userEvent.setup();
     render(<FileManager server={server} />);
     await user.click(await screen.findByRole('button', { name: 'config.yml' }));
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'File content' })).toBeEnabled());
     await renameTo(user, 'config.yml', 'taken.yml');
     expect(await screen.findByRole('alert')).toHaveTextContent('already exists');
-    await user.click(screen.getByRole('button', { name: 'Save' }));
-    expect(write).toHaveBeenCalledWith(server.id, 'config.yml', expect.any(String), 'opened');
-    expect(screen.getByRole('button', { name: 'Rename' })).toBeDisabled();
+    fireEvent.change(screen.getByRole('textbox', { name: 'File content' }), { target: { value: 'edited' } });
+    await save(user);
+    expect(write).toHaveBeenCalledWith(server.id, 'config.yml', 'edited', 'opened');
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'config.yml' }));
+    expect(await screen.findByRole('menuitem', { name: 'Rename', hidden: true })).toHaveAttribute('aria-disabled', 'true');
   });
 });

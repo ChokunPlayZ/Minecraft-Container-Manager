@@ -1,7 +1,7 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { api } from '../src/api/client';
+import { api, FileConflictError } from '../src/api/client';
 import type { Me, Server, ServerProperties } from '../src/api/types';
 import { PropertiesEditor } from '../src/components/properties-editor';
 import { AuthContext } from '../src/lib/auth';
@@ -26,7 +26,7 @@ try = ["lobby"]
 x = 1
 `;
 
-const file = (content: string) => ({ exists: true, content }) as ServerProperties;
+const file = (content: string, revision = 'opened') => ({ exists: true, content, revision }) as ServerProperties;
 
 describe('configuration editors', () => {
   beforeEach(() => {
@@ -89,6 +89,36 @@ describe('configuration editors', () => {
     await user.click(screen.getByRole('button', { name: reload }));
     await user.click(screen.getByRole('button', { name: 'Discard and reload' }));
     await waitFor(() => expect(screen.getByRole('textbox')).toHaveValue(content));
+  });
+
+  it.each([
+    ['properties', paper, 'pvp=true\r\nmotd=hi\r\n', /^Save Properties/],
+    ['proxy', velocity, toml.replaceAll('\n', '\r\n'), /^Save Changes/],
+  ])('detects %s saves made elsewhere and keeps the line endings', async (_, server, content, saveName) => {
+    const user = userEvent.setup();
+    const dirty = vi.fn();
+    vi.spyOn(api, 'getProperties').mockResolvedValue(file(content));
+    const save = vi.spyOn(api, 'saveProperties')
+      .mockRejectedValueOnce(new FileConflictError('changed', { path: 'x', content: 'from-files=1\r\n', revision: 'external', exists: true }))
+      .mockImplementation(async (_id, saved) => file(saved, 'saved'));
+    renderWithAdmin(<PropertiesEditor server={server} onDirtyChange={dirty} />);
+    await user.click(await screen.findByRole('button', { name: /^Raw/ }));
+    const edited = `# edit\n${content.replaceAll('\r\n', '\n')}`;
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: edited } });
+    expect(dirty).toHaveBeenLastCalledWith(true);
+    await user.click(screen.getByRole('button', { name: saveName }));
+    const dialog = await screen.findByRole('dialog', { name: 'File changed on server' });
+    expect(save).toHaveBeenLastCalledWith(server.id, `# edit\r\n${content}`, 'opened');
+    expect(within(dialog).getByText('from-files=1')).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Keep editing' }));
+    expect(screen.getByRole('textbox')).toHaveValue(edited);
+
+    save.mockRejectedValueOnce(new FileConflictError('changed', { path: 'x', content: 'from-files=1\r\n', revision: 'external', exists: true }));
+    await user.click(screen.getByRole('button', { name: saveName }));
+    await user.click(await screen.findByRole('button', { name: 'Overwrite server file' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(save).toHaveBeenLastCalledWith(server.id, `# edit\r\n${content}`, 'external');
+    expect(dirty).toHaveBeenLastCalledWith(false);
   });
 
   it('ignores a response for a server that is no longer shown', async () => {

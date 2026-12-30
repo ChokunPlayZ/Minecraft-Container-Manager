@@ -50,6 +50,10 @@ import type {
   FileEntry,
   FileList,
   FileContent,
+  FileConflictPolicy,
+  FileOutcome,
+  FileVersion,
+  TrashEntry,
   ServerLogFile,
   ServerLogContent,
   UnzipResult,
@@ -649,10 +653,10 @@ export const api = {
   getProperties: (serverId: string) =>
     request<ServerProperties>(`/api/servers/${serverId}/properties`),
 
-  saveProperties: (serverId: string, content: string) =>
+  saveProperties: (serverId: string, content: string, expectedRevision: string) =>
     request<ServerProperties>(`/api/servers/${serverId}/properties`, {
       method: 'PUT',
-      body: JSON.stringify({ content }),
+      body: JSON.stringify({ content, expected_revision: expectedRevision }),
     }),
 
   createBackup: (serverId: string, name?: string, storage?: 'local' | 's3') =>
@@ -842,11 +846,39 @@ export const api = {
       body: JSON.stringify({ path, content, expected_revision: expectedRevision }),
     }),
 
-  deleteFile: (serverId: string, path: string) =>
-    request<{ ok: boolean }>(
-      `/api/servers/${serverId}/files?path=${encodeURIComponent(path)}`,
-      { method: 'DELETE' },
-    ),
+  listFileVersions: (serverId: string, path: string) =>
+    request<{ versions: FileVersion[] }>(`/api/servers/${serverId}/files/versions?path=${encodeURIComponent(path)}`),
+
+  readFileVersion: (serverId: string, path: string, id: number) =>
+    request<FileContent>(`/api/servers/${serverId}/files/versions/${id}?path=${encodeURIComponent(path)}`),
+
+  transferFiles: (
+    serverId: string,
+    operation: 'copy' | 'move',
+    input: { paths: string[]; dest: string; name?: string; on_conflict?: FileConflictPolicy },
+  ) =>
+    request<{ results: FileOutcome[] }>(`/api/servers/${serverId}/files/${operation}`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  trashFiles: (serverId: string, paths: string[]) =>
+    request<{ results: FileOutcome[] }>(`/api/servers/${serverId}/files/trash`, {
+      method: 'POST',
+      body: JSON.stringify({ paths }),
+    }),
+
+  listTrash: (serverId: string) =>
+    request<{ entries: TrashEntry[] }>(`/api/servers/${serverId}/files/trash`),
+
+  restoreTrash: (serverId: string, ids: string[], onConflict: FileConflictPolicy = 'fail') =>
+    request<{ results: FileOutcome[] }>(`/api/servers/${serverId}/files/trash/restore`, {
+      method: 'POST',
+      body: JSON.stringify({ ids, on_conflict: onConflict }),
+    }),
+
+  purgeTrash: (serverId: string, id: string) =>
+    request<{ ok: boolean }>(`/api/servers/${serverId}/files/trash/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   mkdir: (serverId: string, path: string) =>
     request<FileEntry>(`/api/servers/${serverId}/files/mkdir`, {
@@ -857,7 +889,7 @@ export const api = {
   renameFile: (serverId: string, path: string, name: string) =>
     request<FileEntry>(`/api/servers/${serverId}/files/rename`, {
       method: 'POST',
-      body: JSON.stringify({ path, name }),
+      body: JSON.stringify({ path, name, no_replace: true }),
     }),
 
   getInstalledModpack: (serverId: string) =>

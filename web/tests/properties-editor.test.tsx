@@ -40,6 +40,7 @@ describe('PropertiesEditor', () => {
   it('renders properties in interactive mode with MOTD designer and mapped inputs', async () => {
     vi.spyOn(api, 'getProperties').mockResolvedValue({
       exists: true,
+      revision: 'r1',
       content: sampleContent,
     });
 
@@ -67,6 +68,7 @@ describe('PropertiesEditor', () => {
     const user = userEvent.setup();
     vi.spyOn(api, 'getProperties').mockResolvedValue({
       exists: true,
+      revision: 'r1',
       content: sampleContent,
     });
 
@@ -96,10 +98,12 @@ describe('PropertiesEditor', () => {
     const user = userEvent.setup();
     vi.spyOn(api, 'getProperties').mockResolvedValue({
       exists: true,
+      revision: 'r1',
       content: sampleContent,
     });
     const saveSpy = vi.spyOn(api, 'saveProperties').mockImplementation(async (_id, content) => ({
       exists: true,
+      revision: 'r1',
       content,
     }));
 
@@ -119,7 +123,7 @@ describe('PropertiesEditor', () => {
     const saveButton = screen.getByRole('button', { name: /Save Properties/i });
     await user.click(saveButton);
 
-    expect(saveSpy).toHaveBeenCalledWith('test-server', expect.stringContaining('pvp=false'));
+    expect(saveSpy).toHaveBeenCalledWith('test-server', expect.stringContaining('pvp=false'), 'r1');
     await waitFor(() => {
       expect(screen.getByText(/Properties saved successfully/i)).toBeInTheDocument();
     });
@@ -129,6 +133,7 @@ describe('PropertiesEditor', () => {
     const user = userEvent.setup();
     vi.spyOn(api, 'getProperties').mockResolvedValue({
       exists: true,
+      revision: 'r1',
       content: sampleContent,
     });
 
@@ -172,6 +177,7 @@ describe('PropertiesEditor', () => {
 
     vi.spyOn(api, 'getProperties').mockResolvedValue({
       exists: true,
+      revision: 'r1',
       content: `# Velocity
 bind = "0.0.0.0:25577"
 player-info-forwarding-mode = "modern"
@@ -181,6 +187,7 @@ player-info-forwarding-mode = "modern"
     vi.spyOn(api, 'listServers').mockResolvedValue(mockBackendServers);
     const saveSpy = vi.spyOn(api, 'saveProperties').mockResolvedValue({
       exists: true,
+      revision: 'r1',
       content: '',
     });
 
@@ -219,7 +226,8 @@ player-info-forwarding-mode = "modern"
 
     expect(saveSpy).toHaveBeenCalledWith(
       'proxy-velocity-id',
-      expect.stringContaining('lobby-smp = "mcm-lobby-srv-123:25565"')
+      expect.stringContaining('lobby-smp = "mcm-lobby-srv-123:25565"'),
+      'r1',
     );
   });
 });

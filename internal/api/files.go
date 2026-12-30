@@ -7,6 +7,7 @@ import (
 	"mime"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -90,18 +91,165 @@ func (s *Server) handleWriteFileContent(w http.ResponseWriter, r *http.Request) 
 	}
 	entry, err := s.servers.WriteFileContent(r.PathValue("id"), normalizeRel(in.Path), in.Content, expected...)
 	if err != nil {
-		var conflict *servers.FileConflictError
-		if errors.As(err, &conflict) {
-			writeJSON(w, http.StatusConflict, map[string]any{
-				"error":   map[string]string{"code": "file_changed", "message": "This file changed on the server. Compare the versions before saving."},
-				"current": conflict.Current,
-			})
+		if writeFileConflict(w, err, true) {
 			return
 		}
 		s.writeFileErr(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, entry)
+}
+
+// writeFileConflict answers a save that was based on an outdated revision, and
+// reports whether err was one.
+func writeFileConflict(w http.ResponseWriter, err error, includeCurrent bool) bool {
+	var conflict *servers.FileConflictError
+	if !errors.As(err, &conflict) {
+		return false
+	}
+	body := map[string]any{"error": map[string]string{
+		"code": "file_changed", "message": "This file changed on the server. Compare the versions before saving.",
+	}}
+	if includeCurrent {
+		body["current"] = conflict.Current
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusConflict, body)
+	return true
+}
+
+// handleListFileVersions lists the saved versions of a text file.
+func (s *Server) handleListFileVersions(w http.ResponseWriter, r *http.Request) {
+	versions, err := s.servers.ListFileVersions(r.Context(), r.PathValue("id"), normalizeRel(r.URL.Query().Get("path")))
+	if err != nil {
+		s.writeFileErr(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{"versions": versions})
+}
+
+// handleReadFileVersion returns the text of one saved version.
+func (s *Server) handleReadFileVersion(w http.ResponseWriter, r *http.Request) {
+	version, err := strconv.ParseInt(r.PathValue("version"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid version")
+		return
+	}
+	content, err := s.servers.ReadFileVersion(r.Context(), r.PathValue("id"), normalizeRel(r.URL.Query().Get("path")), version)
+	if err != nil {
+		s.writeFileErr(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, content)
+}
+
+// fileOutcome is one item of a batch response. Batches answer 200 even when
+// items fail, because the others have already been changed.
+type fileOutcome struct {
+	Path            string `json:"path"`
+	Target          string `json:"target,omitempty"`
+	TrashID         string `json:"trash_id,omitempty"`
+	ReplacedTrashID string `json:"replaced_trash_id,omitempty"`
+	Status          string `json:"status"` // done, conflict or failed
+	Code            string `json:"code,omitempty"`
+	Message         string `json:"message,omitempty"`
+}
+
+func (s *Server) writeFileOutcomes(w http.ResponseWriter, r *http.Request, outcomes []servers.FileOutcome, err error) {
+	if err != nil {
+		s.writeFileErr(w, r, err)
+		return
+	}
+	results := make([]fileOutcome, 0, len(outcomes))
+	for _, item := range outcomes {
+		result := fileOutcome{Path: item.Path, Target: item.Target, TrashID: item.TrashID, ReplacedTrashID: item.ReplacedTrashID, Status: "done"}
+		if item.Err != nil {
+			s.logFileErr(r, item.Err)
+			_, result.Code, result.Message = fileErrorInfo(item.Err)
+			result.Status = "failed"
+			if errors.Is(item.Err, storage.ErrExists) {
+				result.Status = "conflict"
+			}
+		}
+		results = append(results, result)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"results": results})
+}
+
+// conflictPolicy defaults to changing nothing.
+func conflictPolicy(value string) servers.ConflictPolicy {
+	if value == "" {
+		return servers.ConflictFail
+	}
+	return servers.ConflictPolicy(value)
+}
+
+// handleTransferFiles copies or moves files and folders within a server.
+func (s *Server) handleTransferFiles(move bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Paths      []string `json:"paths"`
+			Dest       string   `json:"dest"`
+			Name       string   `json:"name"`
+			OnConflict string   `json:"on_conflict"`
+		}
+		if err := decodeJSON(w, r, &in); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON body")
+			return
+		}
+		outcomes, err := s.servers.TransferFiles(r.Context(), r.PathValue("id"), servers.TransferInput{
+			Paths: in.Paths, Dest: normalizeRel(in.Dest), Name: in.Name, OnConflict: conflictPolicy(in.OnConflict),
+		}, move)
+		s.writeFileOutcomes(w, r, outcomes, err)
+	}
+}
+
+// handleTrashFiles moves files and folders to the server's trash.
+func (s *Server) handleTrashFiles(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Paths []string `json:"paths"`
+	}
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON body")
+		return
+	}
+	outcomes, err := s.servers.TrashFiles(r.Context(), r.PathValue("id"), in.Paths)
+	s.writeFileOutcomes(w, r, outcomes, err)
+}
+
+// handleListTrash lists deleted files and folders that can be restored.
+func (s *Server) handleListTrash(w http.ResponseWriter, r *http.Request) {
+	entries, err := s.servers.ListTrash(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.writeFileErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+}
+
+// handleRestoreTrash returns deleted items to their original locations.
+func (s *Server) handleRestoreTrash(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		IDs        []string `json:"ids"`
+		OnConflict string   `json:"on_conflict"`
+	}
+	if err := decodeJSON(w, r, &in); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON body")
+		return
+	}
+	outcomes, err := s.servers.RestoreTrash(r.Context(), r.PathValue("id"), in.IDs, conflictPolicy(in.OnConflict))
+	s.writeFileOutcomes(w, r, outcomes, err)
+}
+
+// handlePurgeTrash permanently deletes one trash entry.
+func (s *Server) handlePurgeTrash(w http.ResponseWriter, r *http.Request) {
+	if err := s.servers.PurgeTrash(r.Context(), r.PathValue("id"), r.PathValue("trashId")); err != nil {
+		s.writeFileErr(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 // handleUploadFile saves one or more uploaded files into the server's data dir.
@@ -240,17 +388,23 @@ func (s *Server) handleMkdir(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, entry)
 }
 
-// handleRenameFile renames or moves a path within the server's data dir.
+// handleRenameFile renames a path within its folder. With no_replace, a taken
+// name is reported instead of being overwritten.
 func (s *Server) handleRenameFile(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Path string `json:"path"`
-		Name string `json:"name"`
+		Path      string `json:"path"`
+		Name      string `json:"name"`
+		NoReplace bool   `json:"no_replace"`
 	}
 	if err := decodeJSON(w, r, &in); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON body")
 		return
 	}
-	entry, err := s.servers.Rename(r.PathValue("id"), in.Path, in.Name)
+	rename := s.servers.Rename
+	if in.NoReplace {
+		rename = s.servers.RenameExclusive
+	}
+	entry, err := rename(r.PathValue("id"), in.Path, in.Name)
 	if err != nil {
 		s.writeFileErr(w, r, err)
 		return
@@ -258,42 +412,63 @@ func (s *Server) handleRenameFile(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, entry)
 }
 
-// writeFileErr logs the underlying failure before mapping it to a friendly
-// response. Filesystem paths and low-level details stay in the backend logs.
-func (s *Server) writeFileErr(w http.ResponseWriter, r *http.Request, err error) {
+func (s *Server) logFileErr(r *http.Request, err error) {
 	if s.logger != nil {
 		s.logger.Printf("file operation failed server=%q method=%s path=%q err=%q",
 			r.PathValue("id"), r.Method, r.URL.Path, err.Error())
 	}
+}
+
+// writeFileErr logs the underlying failure before mapping it to a friendly
+// response. Filesystem paths and low-level details stay in the backend logs.
+func (s *Server) writeFileErr(w http.ResponseWriter, r *http.Request, err error) {
+	s.logFileErr(r, err)
+	status, code, message := fileErrorInfo(err)
+	writeError(w, status, code, message)
+}
+
+func fileErrorInfo(err error) (status int, code, message string) {
 	switch {
+	case errors.Is(err, storage.ErrPartialMove):
+		return http.StatusInternalServerError, "partially_moved",
+			"The item was copied to its new location, but the original couldn't be fully removed. Check both before trying again."
 	case errors.Is(err, servers.ErrNotFound):
-		writeError(w, http.StatusNotFound, "not_found", "server not found")
+		return http.StatusNotFound, "not_found", "server not found"
 	case errors.Is(err, servers.ErrInvalidPath), errors.Is(err, storage.ErrUnsafe):
-		writeError(w, http.StatusBadRequest, "invalid_path", "That path isn't valid.")
+		return http.StatusBadRequest, "invalid_path", "That path isn't valid."
 	case errors.Is(err, servers.ErrNotFound), errors.Is(err, servers.ErrPathNotFound), errors.Is(err, fs.ErrNotExist):
-		writeError(w, http.StatusNotFound, "not_found", "That file or folder doesn't exist.")
+		return http.StatusNotFound, "not_found", "That file or folder doesn't exist."
 	case errors.Is(err, servers.ErrIsDirectory), errors.Is(err, syscall.EISDIR):
-		writeError(w, http.StatusBadRequest, "is_directory", "That entry is a folder, not a file.")
+		return http.StatusBadRequest, "is_directory", "That entry is a folder, not a file."
 	case errors.Is(err, syscall.ENOTDIR):
-		writeError(w, http.StatusBadRequest, "invalid_path", "A folder in that path is a file.")
+		return http.StatusBadRequest, "invalid_path", "A folder in that path is a file."
 	case errors.Is(err, fs.ErrPermission):
-		writeError(w, http.StatusForbidden, "permission_denied",
-			"MCM doesn't have permission to access this file or folder. Check its ownership and permissions.")
+		return http.StatusForbidden, "permission_denied",
+			"MCM doesn't have permission to access this file or folder. Check its ownership and permissions."
 	case errors.Is(err, syscall.EROFS):
-		writeError(w, http.StatusInternalServerError, "read_only_filesystem",
-			"The server's storage is read-only. Mount it with write access and try again.")
+		return http.StatusInternalServerError, "read_only_filesystem",
+			"The server's storage is read-only. Mount it with write access and try again."
 	case errors.Is(err, syscall.ENOSPC), errors.Is(err, syscall.EDQUOT):
-		writeError(w, http.StatusInsufficientStorage, "insufficient_storage",
-			"The server's storage is full or its disk quota has been reached. Free up space and try again.")
+		return http.StatusInsufficientStorage, "insufficient_storage",
+			"The server's storage is full or its disk quota has been reached. Free up space and try again."
+	case errors.Is(err, storage.ErrExists):
+		return http.StatusConflict, "already_exists", "An item with that name already exists there."
+	case errors.Is(err, servers.ErrWorldBusy):
+		return http.StatusConflict, "world_busy", "Stop the server and wait for active tasks to finish before changing world data."
+	case errors.Is(err, servers.ErrNotText):
+		return http.StatusUnsupportedMediaType, "not_text",
+			"This file isn't UTF-8 text, so editing it here could damage it. Download it and edit locally instead."
+	case errors.Is(err, servers.ErrBatchSize):
+		return http.StatusBadRequest, "invalid_request", "Choose between 1 and 1,000 items."
 	case errors.Is(err, servers.ErrInvalidArchive):
-		writeError(w, http.StatusBadRequest, "invalid_archive", "That file isn't a valid zip archive.")
+		return http.StatusBadRequest, "invalid_archive", "That file isn't a valid zip archive."
 	case errors.Is(err, servers.ErrReadTooLarge):
-		writeError(w, http.StatusRequestEntityTooLarge, "too_large",
-			"That file is too large to edit in the browser. Download it and edit locally instead.")
+		return http.StatusRequestEntityTooLarge, "too_large",
+			"That file is too large to edit in the browser. Download it and edit locally instead."
 	case errors.Is(err, io.ErrShortBuffer), errors.Is(err, io.ErrUnexpectedEOF):
-		writeError(w, http.StatusBadRequest, "invalid_archive", "That zip archive couldn't be read.")
+		return http.StatusBadRequest, "invalid_archive", "That zip archive couldn't be read."
 	default:
-		writeError(w, http.StatusInternalServerError, "internal",
-			"Something went wrong while handling your request.")
+		return http.StatusInternalServerError, "internal",
+			"Something went wrong while handling your request."
 	}
 }

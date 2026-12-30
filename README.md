@@ -245,14 +245,14 @@ Compose, or who use macOS.
 - **Import ZIP** accepts a Java world with `level.dat`, either at the archive root or inside a folder. Matching Bukkit `<world>_nether` and `<world>_the_end` folders are imported and exported with the main world. Imports use a new folder name and never overwrite existing folders. Limits: 2 GiB compressed, 8 GiB unpacked, 100,000 entries. Unsafe paths, symbolic links, duplicate files and invalid metadata are rejected before the imported world becomes available.
 - **Make active** updates `level-name` and generation settings in `server.properties`, preserving unrelated properties. Switching takes effect on the next start. World imports, exports, switches, seed edits, deletions and chunk resets require a stopped server and a confirmed inactive container; startup waits for world operations on that server.
 - **Manage chunks** inspects paged region files by dimension, including modded dimension folders. The 32 × 32 map selects individual generated chunks or all generated chunks in the selected region. Coordinate-range inputs support precise selection on touch screens, with a visible list of all selected chunk coordinates. Arrow keys move between cells; Space selects. Resetting removes the selected terrain, entity and point-of-interest entries so Minecraft regenerates the chunks when visited. Other chunk payloads are unchanged. Resetting makes sectors reusable and does not immediately shrink region files.
-- Chunk resets first copy every affected region and external chunk payload to `.mcm-world-backups/<id>/`, with a `reset.json` manifest. To recover, stop the server and use **Files** to copy the backed-up paths over their original paths. World deletion moves the inactive world and its dimension folders to `.mcm-world-trash/<id>/`; restore the folders to the server root using **Files**. These recovery folders remain until manually removed and count toward disk usage. The active world cannot be deleted.
+- Chunk resets first copy every affected region and external chunk payload to `.mcm-world-backups/<id>/`, with a `reset.json` manifest. To recover, stop the server, open the folder from **Files → Recovery**, and use **Copy to** with **Replace** to put the backed-up files over the originals. World deletion moves the inactive world and its dimension folders to `.mcm-world-trash/<id>/`; restore the folders to the server root with **Move to** in **Files**. These recovery folders remain until manually removed and count toward disk usage. The active world cannot be deleted.
 
 ### NBT Browser & Editor
 
 - Open **Players → Player data** to find saved player files by name, UUID or world, including offline players. MCM reads `<world>/players/data` on Minecraft 26.1 and newer, `<world>/playerdata` on earlier releases, and username-based files in `<world>/players` from older saves. For UUID-based files, names come from the server's local `usercache.json`, whitelist and operator list. Quick fields edit health, food, saturation, XP, game mode, dimension and position when those tags exist. Inventory, ender chest and abilities open in the full tag browser. For a proxy network, open the backend server that saves the world.
 - In **Files**, open `.dat`, `.dat_old`, `.nbt`, `.schematic`, `.schem` or `.litematic` files directly. **Open as NBT** works with other filenames too. Browse and search every Java Edition NBT tag type, edit named values and numeric arrays, add compound children or homogeneous list items, and remove tags. This also covers `level.dat`, structures, saved world data and mod NBT files.
 - GZIP, zlib and uncompressed documents retain their compression and tag types. Signed 64-bit integers keep their full precision. Limits: 16 MiB on disk and after decompression, 64 nesting levels, 100,000 tags and 1,000,000 collection elements. Bedrock little-endian data and region containers (`.mca`/`.mcr`) are not standalone Java NBT documents.
-- Browsing is available while running. Saving requires a stopped server, an inactive container and no active background task. Each save checks the opened file's content revision, writes an exact copy to `<filename>.mcm-nbt-<id>.bak`, then replaces the original atomically. Conflicts retain local edits and require reload before another save. Backups remain beside the file until removed; use **Download previous version** or Files to retrieve them. To restore, stop the server and upload the backup under the original filename.
+- Browsing is available while running. Saving requires a stopped server, an inactive container and no active background task. Each save checks the opened file's content revision, writes an exact copy to `<filename>.mcm-nbt-<id>.bak`, then replaces the original atomically. Conflicts retain local edits and require reload before another save. Backups remain beside the file until removed; use **Download previous version** or Files to retrieve them. To restore, stop the server and choose **Restore <filename>** from the backup's menu in **Files**. The replaced file moves to the trash.
 
 ### Scheduled Backups, Commands & Server Actions
 
@@ -314,13 +314,17 @@ The authenticated API exposes `GET`/`PUT /api/notifications/discord` and `POST /
 ### ⚙️ Server Properties & Visual MOTD Designer
 - **Interactive Property Editor**: Configure key gameplay settings (difficulty, gamemode, PvP, view distance, flight, spawn protection, hardcore, simulation distance, etc.) with intuitive UI toggles.
 - **Raw Configuration Mode**: Direct editing of the `server.properties` text file when raw precision is needed.
-- **Safe Edits**: Lines you do not change are kept as written. Escapes such as `\u00A7` are shown decoded, reloading asks before discarding unsaved changes, and users without the **Edit configuration** permission see a read-only view.
+- **Safe Edits**: Lines you do not change are kept as written, including their line endings. If the file changed on the server since you opened it, for example through **Files**, saving shows a comparison first. Escapes such as `\u00A7` are shown decoded, reloading asks before discarding unsaved changes, and users without the **Edit configuration** permission see a read-only view.
 - **Visual MOTD Designer**: Design server MOTDs with color pickers, Minecraft formatting codes (`§a`, `§l`, etc.), and a real-time server list ping preview.
 
 ### 📁 Full-Featured File Manager
-- **Server File Explorer**: Navigate the server data volume directly from the browser.
+- **Files Workspace**: Browse with common places, a folder tree and a sortable list beside a tabbed editor. Small screens switch between the list and the editor. The page address keeps the open folder and file, so it can be bookmarked or shared with another user who has access.
 - **File Transfers**: Upload single or multiple files simultaneously with progress tracking, or download files directly.
-- **Inline Text Editor**: Edit configuration files (`yml`, `json`, `properties`, `toml`, `txt`) directly in the browser.
+- **Tabbed Text Editor**: Edit configuration files with line numbers, find (Ctrl/⌘+F) and highlighting of changed lines. **Review changes** (Ctrl/⌘+S) shows the difference before anything is saved, and leaving with unsaved text asks first. Encoding, line endings and file permissions are kept. Files over 5 MB and files that are not UTF-8 text do not open in the editor; download them instead.
+- **Conflict Protection**: If the game server or another user changed the file since you opened it, compare both versions, then use the server's version, overwrite it or keep editing.
+- **Version History**: Each save from the editor or the server properties page keeps the version it replaced. **History** compares any saved version with the current text and restores it through the same review. MCM keeps up to 50 versions and 50 MB per file, and always the two newest. Changes made by the game server are recorded only when they are next replaced by a save in MCM.
+- **Copy, Move and Trash**: Copy or move several items at once. When a name is taken, choose to keep both, replace or skip; each item reports its own result. Deleted and replaced items move to **Recovery**, where they can be restored or permanently deleted. Changing world data this way requires a stopped server.
+- **Storage**: History and trash are stored in `file-history` and `file-trash` under `MCM_DATA_DIR`, outside the folder mounted into the server's container. Trash uses disk space until you delete it permanently. Neither is part of backups, exports or server copies, and both are removed with the server.
 - **Archive Operations**: Create zip archives and extract zip files in place.
 - **Remote Download**: Fetch remote files or datapacks directly from an external URL.
   URL downloads (files, mods/plugins and modpacks, including the files a modpack
@@ -909,8 +913,8 @@ For `action: "chain"`, supply an ordered `steps` array of 1–50 objects. Each s
 | `GET` | `/api/servers/:id/worlds/:world/regions?dimension=world&offset=0` | List up to 100 region headers for a dimension ID returned by the world list. |
 | `GET` | `/api/servers/:id/worlds/:world/chunks?dimension=world&x=0&z=0` | List generated chunks and saved timestamps in a region. |
 | `POST` | `/api/servers/:id/worlds/:world/chunks/reset` | Reset `chunks` (unique local indices `z * 32 + x`, 0–1023) in `dimension`, `region_x`, `region_z`; returns count and `recovery_path`. |
-| `GET` | `/api/servers/:id/properties` | Fetch current parsed `server.properties`. |
-| `PUT` | `/api/servers/:id/properties` | Update `server.properties` content. |
+| `GET` | `/api/servers/:id/properties` | Fetch current parsed `server.properties` and its `revision`. |
+| `PUT` | `/api/servers/:id/properties` | Update `server.properties` content. Pass `expected_revision` to get `409 file_changed` instead of replacing a newer version. |
 
 ### File Manager
 | Method | Path | Description |
@@ -923,9 +927,19 @@ For `action: "chain"`, supply an ordered `steps` array of 1–50 objects. Each s
 | `POST` | `/api/servers/:id/files/archive` | Create a zip archive of selected files/folders. |
 | `POST` | `/api/servers/:id/files/unzip` | Extract a zip archive in place. |
 | `POST` | `/api/servers/:id/files/from_url` | Download a remote file directly to the server data directory. |
-| `DELETE` | `/api/servers/:id/files` | Delete file or directory. |
+| `GET` | `/api/servers/:id/files/versions?path=` | List saved versions of a text file, newest first. |
+| `GET` | `/api/servers/:id/files/versions/:version?path=` | Read the content of a saved version. |
+| `POST` | `/api/servers/:id/files/copy` | Copy `paths` into the folder `dest`, with an optional new `name` for a single item. `on_conflict` is `fail` (default), `keep_both` or `replace`. |
+| `POST` | `/api/servers/:id/files/move` | Move items; takes the same fields as copy. |
+| `GET` | `/api/servers/:id/files/trash` | List deleted items that can be restored. |
+| `POST` | `/api/servers/:id/files/trash` | Move `paths` to the trash. |
+| `POST` | `/api/servers/:id/files/trash/restore` | Restore trash `ids`, with the same `on_conflict` choices. |
+| `DELETE` | `/api/servers/:id/files/trash/:trashId` | Permanently delete a trash item. |
+| `DELETE` | `/api/servers/:id/files` | Permanently delete file or directory, without using the trash. |
 | `POST` | `/api/servers/:id/files/mkdir` | Create a new directory. |
-| `POST` | `/api/servers/:id/files/rename` | Rename a file or directory. |
+| `POST` | `/api/servers/:id/files/rename` | Rename a file or directory. Pass `no_replace: true` to get `409 already_exists` instead of replacing a file. |
+
+Copy, move, trash and restore accept up to 1,000 items and answer `200` with one entry per item in `results`. Its `status` is `done`, `conflict` or `failed`, with `code` and `message` when it did not succeed. `replaced_trash_id` names the trash item holding whatever `replace` moved away.
 
 ### Backups
 | Method | Path | Description |
