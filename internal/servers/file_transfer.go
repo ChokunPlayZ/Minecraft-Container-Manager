@@ -257,8 +257,12 @@ func (b *fileBatch) guardWorld(paths ...string) error {
 	if b.stopped {
 		return nil
 	}
+	return guardWorldPaths(b.root, paths...)
+}
+
+func guardWorldPaths(root *os.Root, paths ...string) error {
 	for _, rel := range paths {
-		world, err := touchesWorld(b.root, rel)
+		world, err := touchesWorld(root, rel)
 		if err != nil {
 			return err
 		}
@@ -270,12 +274,12 @@ func (b *fileBatch) guardWorld(paths ...string) error {
 }
 
 var (
-	worldMarkers    = []string{"level.dat", "level.dat_old", worldConfigFile}
+	worldMarkers    = []string{"level.dat", "level.dat_old", "session.lock", "uid.dat", worldConfigFile}
 	regionFileTypes = []string{".mca", ".mcr", ".mcc"}
 )
 
 func touchesWorld(root *os.Root, rel string) (bool, error) {
-	if ext := strings.ToLower(path.Ext(rel)); ext == ".dat" || ext == ".dat_old" || slices.Contains(regionFileTypes, ext) {
+	if ext := strings.ToLower(path.Ext(rel)); ext == ".dat" || ext == ".dat_old" || slices.Contains(regionFileTypes, ext) || path.Base(rel) == "session.lock" {
 		return true, nil
 	}
 	for dir := rel; dir != "."; dir = path.Dir(dir) {

@@ -301,3 +301,30 @@ func TestConcurrentFileOperations(t *testing.T) {
 		}
 	}
 }
+
+func TestRenameUsesStoppedWorldGuard(t *testing.T) {
+	s := worldStore(t)
+	for _, rel := range []string{"world/level.dat", "world_nether/session.lock", "world_the_end/uid.dat", "world_the_end/notes.txt", "notes.txt"} {
+		worldPut(t, s, rel, []byte("contents"))
+	}
+	if _, err := s.db.Exec("UPDATE servers SET state='running' WHERE id='one'"); err != nil {
+		t.Fatal(err)
+	}
+	for _, rename := range []func(string, string, string) (FileEntry, error){s.Rename, s.RenameExclusive} {
+		for _, rel := range []string{"world", "world/level.dat", "world_nether/session.lock", "world_the_end/notes.txt"} {
+			if _, err := rename("one", rel, "renamed"); !errors.Is(err, ErrWorldBusy) {
+				t.Errorf("rename %q while running: %v", rel, err)
+			}
+		}
+	}
+	if _, err := s.RenameExclusive("one", "notes.txt", "renamed.txt"); err != nil {
+		t.Fatalf("ordinary rename while running: %v", err)
+	}
+	if _, err := s.db.Exec("UPDATE servers SET state='stopped' WHERE id='one'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RenameExclusive("one", "world", "renamed-world"); err != nil {
+		t.Fatalf("world rename while stopped: %v", err)
+	}
+	wantItem(t, s, "renamed-world/level.dat", "contents")
+}

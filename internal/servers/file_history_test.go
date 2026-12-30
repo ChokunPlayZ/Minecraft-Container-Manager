@@ -204,3 +204,28 @@ func TestPropertiesDetectChangesFromFileEditor(t *testing.T) {
 		t.Fatalf("callers without a revision must keep working: %v", err)
 	}
 }
+
+func TestUnrevisionedFileSaveRejectsUnsupportedContent(t *testing.T) {
+	s := worldStore(t)
+	for _, tc := range []struct {
+		name, before, replacement string
+		want                      error
+	}{
+		{"oversized", strings.Repeat("x", int(maxEditBytes)+1), "valid", ErrReadTooLarge},
+		{"binary", "a\x00b", "valid", ErrNotText},
+		{"binary replacement", "valid", "a\x00b", ErrNotText},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			worldPut(t, s, "a.txt", []byte(tc.before))
+			if _, err := s.WriteFileContent("one", "a.txt", tc.replacement); !errors.Is(err, tc.want) {
+				t.Fatalf("unrevisioned save: %v, want %v", err, tc.want)
+			}
+			if got, err := os.ReadFile(filepath.Join(s.dataPath("one"), "a.txt")); err != nil || string(got) != tc.before {
+				t.Fatalf("original file changed: size %d, read error %v", len(got), err)
+			}
+			if got := versionTexts(t, s, "a.txt"); len(got) != 0 {
+				t.Fatalf("unexpected history: %v", got)
+			}
+		})
+	}
+}

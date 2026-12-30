@@ -9,11 +9,12 @@ import { Label } from '../ui/label';
 import { FileDialog } from './file-dialog';
 
 /** Picks a folder to copy or move items into, and settles name collisions. */
-export function TransferDialog({ serverId, operation, paths, initialFolder, onResults, onClose }: {
+export function TransferDialog({ serverId, operation, paths, initialFolder, replacementError, onResults, onClose }: {
   serverId: string;
   operation: 'copy' | 'move';
   paths: string[];
   initialFolder: string;
+  replacementError: (targets: string[]) => string | null;
   /** Called after every attempt, because items can succeed one by one. */
   onResults: (results: FileOutcome[]) => void;
   onClose: () => void;
@@ -50,6 +51,13 @@ export function TransferDialog({ serverId, operation, paths, initialFolder, onRe
   }
 
   async function submit(items: string[], policy: FileConflictPolicy) {
+    const blocked = policy === 'replace'
+      ? replacementError(conflicts.flatMap((result) => result.target ? [result.target] : []))
+      : null;
+    if (blocked) {
+      setError(blocked);
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -61,11 +69,14 @@ export function TransferDialog({ serverId, operation, paths, initialFolder, onRe
       });
       const unsettled = results.filter((result) => result.status === 'conflict');
       const failed = results.filter((result) => result.status === 'failed');
+      const nextFailures = [...failures.filter((result) => !items.includes(result.path)), ...failed];
+      const completed = new Set(results.filter((result) => result.status === 'done').map((result) => result.path));
+      const nextRemaining = remaining.filter((path) => !completed.has(path));
       setConflicts(unsettled);
-      setFailures((previous) => [...(policy === 'fail' ? [] : previous), ...failed]);
-      setRemaining(results.filter((result) => result.status !== 'done').map((result) => result.path));
+      setFailures(nextFailures);
+      setRemaining(nextRemaining);
       onResults(results);
-      if (unsettled.length + failed.length === 0) onClose();
+      if (nextRemaining.length === 0) onClose();
     } catch (err) {
       setError(err instanceof ApiError ? err.detail : `${verb} failed`);
     } finally {
@@ -74,6 +85,13 @@ export function TransferDialog({ serverId, operation, paths, initialFolder, onRe
   }
 
   const conflictPaths = conflicts.map((result) => result.path);
+  function skipConflicts() {
+    const nextRemaining = remaining.filter((path) => !conflictPaths.includes(path));
+    setRemaining(nextRemaining);
+    setConflicts([]);
+    setError(null);
+    if (nextRemaining.length === 0) onClose();
+  }
   // A folder cannot be moved or copied into itself.
   const inside = remaining.some((path) => isWithin(folder, path));
   return (
@@ -83,7 +101,7 @@ export function TransferDialog({ serverId, operation, paths, initialFolder, onRe
       busy={busy}
       onClose={onClose}
       footer={conflicts.length ? <>
-        <Button variant="ghost" disabled={busy} onClick={() => { setConflicts([]); if (failures.length === 0) onClose(); }}>Skip</Button>
+        <Button variant="ghost" disabled={busy} onClick={skipConflicts}>Skip</Button>
         <Button variant="outline" disabled={busy} onClick={() => void submit(conflictPaths, 'replace')}>Replace</Button>
         <Button disabled={busy} onClick={() => void submit(conflictPaths, 'keep_both')}>{busy && <Loader2 className="animate-spin" />}Keep both</Button>
       </> : <>

@@ -7,6 +7,7 @@ import { nbtApi } from '../src/api/nbt';
 import type { FileEntry, FileOutcome, Server } from '../src/api/types';
 import { FileManager, type FileLocation } from '../src/components/file-manager';
 import { FileChanges } from '../src/components/files/file-changes';
+import { TransferDialog } from '../src/components/files/transfer-dialog';
 import { adminUser, renderWithAdmin as render, renderWithUser } from '../src/test/auth';
 
 const server = { id: 's', state: 'stopped' } as Server;
@@ -185,6 +186,67 @@ describe('copy, move and recovery', () => {
     await user.click(within(dialog).getByRole('button', { name: 'config' }));
     await within(dialog).findByText(/can’t go inside itself/);
     expect(within(dialog).getByRole('button', { name: 'Copy here' })).toBeDisabled();
+  });
+
+  it('keeps failed items visible and retryable after settling another item', async () => {
+    const transfer = vi.spyOn(api, 'transferFiles')
+      .mockResolvedValueOnce({ results: [
+        outcome('a.yml', 'failed', { message: 'Stop the server first.' }),
+        outcome('server.properties', 'conflict', { target: 'config/server.properties' }),
+      ] })
+      .mockResolvedValueOnce({ results: [outcome('server.properties', 'done', { target: 'config/server (2).properties' })] })
+      .mockResolvedValueOnce({ results: [outcome('a.yml', 'done', { target: 'config/a.yml' })] });
+    const close = vi.fn();
+    const user = userEvent.setup();
+    render(<TransferDialog
+      serverId="s"
+      operation="move"
+      paths={['a.yml', 'server.properties']}
+      initialFolder="config"
+      replacementError={() => null}
+      onResults={() => {}}
+      onClose={close}
+    />);
+    const moveHere = () => screen.getByRole('button', { name: 'Move here' });
+    await waitFor(() => expect(moveHere()).toBeEnabled());
+    await user.click(moveHere());
+    await user.click(await screen.findByRole('button', { name: 'Keep both' }));
+    expect(await screen.findByText('a.yml: Stop the server first.')).toBeInTheDocument();
+    expect(close).not.toHaveBeenCalled();
+    await user.click(moveHere());
+    expect(transfer).toHaveBeenLastCalledWith('s', 'move', { paths: ['a.yml'], dest: 'config', on_conflict: 'fail' });
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])('handles replacement with an open destination (dirty=%s)', async (dirty) => {
+    tree.config.push(file('a.yml'));
+    contents['config/a.yml'] = 'previous destination';
+    const transfer = vi.spyOn(api, 'transferFiles')
+      .mockResolvedValueOnce({ results: [outcome('a.yml', 'conflict', { target: 'config/a.yml' })] })
+      .mockResolvedValueOnce({ results: [outcome('a.yml', 'done', { target: 'config/a.yml', replaced_trash_id: 't1' })] });
+    const user = userEvent.setup();
+    render(<FileManager server={server} />);
+    await user.click(await screen.findByRole('button', { name: 'Configs' }));
+    await openFile(user, 'a.yml');
+    if (dirty) fireEvent.change(editor(), { target: { value: 'destination draft' } });
+    await user.click(screen.getByRole('button', { name: 'server root' }));
+    await openFile(user, 'a.yml');
+    fireEvent.change(editor(), { target: { value: 'source draft' } });
+    await menu(user, 'a.yml', 'Move to…');
+    const dialog = await screen.findByRole('dialog', { name: 'Move "a.yml"' });
+    await user.click(await within(dialog).findByRole('button', { name: 'config' }));
+    const moveHere = within(dialog).getByRole('button', { name: 'Move here' });
+    await waitFor(() => expect(moveHere).toBeEnabled());
+    await user.click(moveHere);
+    await user.click(await within(dialog).findByRole('button', { name: 'Replace' }));
+    if (dirty) {
+      expect(await within(dialog).findByText(/Finish or discard the unsaved edits/)).toHaveTextContent('config/a.yml');
+      expect(transfer).toHaveBeenCalledOnce();
+    } else {
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      expect(screen.getAllByRole('tab')).toHaveLength(1);
+      expect(editor()).toHaveValue('source draft');
+    }
   });
 
   it('undoes a move to the trash', async () => {

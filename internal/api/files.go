@@ -91,7 +91,8 @@ func (s *Server) handleWriteFileContent(w http.ResponseWriter, r *http.Request) 
 	}
 	entry, err := s.servers.WriteFileContent(r.PathValue("id"), normalizeRel(in.Path), in.Content, expected...)
 	if err != nil {
-		if writeFileConflict(w, err, true) {
+		mayRead := s.currentUser(r).Can("files.read", r.PathValue("id"))
+		if writeFileConflict(w, err, mayRead) {
 			return
 		}
 		s.writeFileErr(w, r, err)

@@ -12,12 +12,13 @@ const WORLD_FOLDERS = [
   { path: '.mcm-world-backups', label: 'Chunk backups' },
 ];
 
-export function RecoveryDialog({ serverId, canWrite, canDelete, rootFolders, onOpenFolder, onRestored, onClose }: {
+export function RecoveryDialog({ serverId, canWrite, canDelete, rootFolders, onOpenFolder, replacementError, onRestored, onClose }: {
   serverId: string;
   canWrite: boolean;
   canDelete: boolean;
   rootFolders: string[];
   onOpenFolder: (path: string) => void;
+  replacementError: (paths: string[]) => string | null;
   onRestored: (path: string) => void;
   onClose: () => void;
 }) {
@@ -53,6 +54,11 @@ export function RecoveryDialog({ serverId, canWrite, canDelete, rootFolders, onO
   }
 
   const restore = (entry: TrashEntry, policy?: FileConflictPolicy) => act(async () => {
+    const blocked = policy === 'replace' ? replacementError([entry.path]) : null;
+    if (blocked) {
+      setError(blocked);
+      return;
+    }
     const [result] = (await api.restoreTrash(serverId, [entry.id], policy)).results;
     setConflict(result.status === 'conflict' ? entry.id : null);
     if (result.status === 'failed') setError(`${entry.path}: ${result.message}`);

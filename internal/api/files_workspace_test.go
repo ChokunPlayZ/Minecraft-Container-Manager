@@ -191,3 +191,14 @@ func TestPropertiesRevisionAPI(t *testing.T) {
 	a.call(editor, "PUT", "/properties", `{"content":"motd=c\n","expected_revision":"`+next+`"}`, 200)
 	a.call(editor, "PUT", "/properties", `{"content":"motd=d\n"}`, 200)
 }
+
+func TestWorkspaceFileConflictRespectsReadPermission(t *testing.T) {
+	a := newFilesAPI(t)
+	writeOnly := a.login("files.write")
+	a.put("a.yml", "original text")
+	body := "{\"path\":\"a.yml\",\"content\":\"edited\",\"expected_revision\":\"stale\"}"
+	_, resp := a.call(writeOnly, "PUT", "/files/content", body, http.StatusConflict)
+	if _, included := resp["current"]; included || errorCode(resp) != "file_changed" {
+		t.Fatalf("conflict without read permission: %v", resp)
+	}
+}

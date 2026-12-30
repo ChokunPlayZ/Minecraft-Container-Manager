@@ -119,8 +119,8 @@ export function FileManager({ server, location, onLocationChange, onDirtyChange,
   // On small screens the list and the editor take turns.
   const [showEditor, setShowEditor] = useState(!!linkedFile);
   const [finding, setFinding] = useState(false);
-  const [reviewing, setReviewing] = useState(false);
-  const [historyOpen, setHistoryOpen] = useState(false);
+  const [reviewId, setReviewId] = useState<number | null>(null);
+  const [historyId, setHistoryId] = useState<number | null>(null);
   const [recoveryOpen, setRecoveryOpen] = useState(false);
   const [transfer, setTransfer] = useState<{ operation: 'copy' | 'move'; paths: string[] } | null>(null);
 
@@ -152,6 +152,8 @@ export function FileManager({ server, location, onLocationChange, onDirtyChange,
     }
     if (!location || linkKey === syncedKey.current) return;
     syncedKey.current = linkKey;
+    setHistoryId(null);
+    setReviewId(null);
     openFolder(linkedFolder);
     setNBTPath(isNBTFile(linkedFile) ? linkedFile : null);
     setShowEditor(!!linkedFile);
@@ -296,12 +298,12 @@ export function FileManager({ server, location, onLocationChange, onDirtyChange,
   function review() {
     if (!active || !isDirty(active) || !canWrite || busy || active.saving) return;
     setNotice(null);
-    setReviewing(true);
+    setReviewId(active.id);
   }
 
   async function save(buffer: FileBuffer, expectedRevision?: string) {
     if (await files.save(buffer.id, expectedRevision)) {
-      setReviewing(false);
+      setReviewId(null);
       setNotice({ text: `Saved ${buffer.path}.${server.state === 'running' ? ' Most settings apply after a restart.' : ''}` });
       await refresh(parentPath(buffer.path));
     }
@@ -332,10 +334,13 @@ export function FileManager({ server, location, onLocationChange, onDirtyChange,
     const fileName = uploads.length === 1 ? uploads[0].name : `${uploads.length} files (${formatBytes(totalBytes)})`;
     setUploadProgress(0);
     setUploadStats({ fileName, loaded: 0, total: totalBytes });
-    await run(() => api.uploadFiles(server.id, uploads, cwd, (done, total) => {
-      setUploadProgress(total > 0 ? Math.round((done / total) * 100) : 0);
-      setUploadStats({ fileName, loaded: done, total });
-    }));
+    await run(async () => {
+      const saved = await api.uploadFiles(server.id, uploads, cwd, (done, total) => {
+        setUploadProgress(total > 0 ? Math.round((done / total) * 100) : 0);
+        setUploadStats({ fileName, loaded: done, total });
+      });
+      files.refreshPaths(saved.map((entry) => joinPath(cwd, entry.name)));
+    });
     setUploadProgress(null);
     setUploadStats(null);
   }
@@ -478,9 +483,18 @@ export function FileManager({ server, location, onLocationChange, onDirtyChange,
     reportOutcomes(results, 'Restored', 'from the trash', 'Could not restore');
   }
 
+  function replacementError(paths: string[]) {
+    const dirtyTarget = files.within(paths).find(isDirty);
+    return dirtyTarget ? 'Finish or discard the unsaved edits in "' + dirtyTarget.path + '" before replacing it.' : null;
+  }
+
   function handleTransferResults(operation: 'copy' | 'move', results: FileOutcome[]) {
     const done = results.filter((result) => result.status === 'done' && result.target);
-    if (operation === 'move') for (const result of done) files.movePath(result.path, result.target!);
+    if (operation === 'move') {
+      for (const result of done) files.movePath(result.path, result.target!);
+    } else {
+      files.refreshPaths(done.map((result) => result.target!));
+    }
     // The dialog shows what failed, so only successes are reported here.
     if (done.length > 0) {
       reportOutcomes(done, operation === 'copy' ? 'Copied' : 'Moved', `to /${parentPath(done[0].target!)}`, '');
@@ -518,8 +532,8 @@ export function FileManager({ server, location, onLocationChange, onDirtyChange,
   }
 
   async function openHistory(path: string) {
-    await openText(path);
-    setHistoryOpen(true);
+    const id = await openText(path);
+    setHistoryId(id);
   }
 
   const startTransfer = (operation: 'copy' | 'move', targets: FileEntry[]) =>
@@ -585,7 +599,7 @@ export function FileManager({ server, location, onLocationChange, onDirtyChange,
       {/* The workspace stays mounted behind the NBT editor to keep unsaved text. */}
       {nbtPath && <NBTEditor key={nbtPath} serverId={server.id} path={nbtPath} state={server.state} onDirtyChange={onNBTDirtyChange} onClose={() => { setNBTPath(null); void load(); }} />}
       {dialog}
-      {active && reviewing && !active.conflict && (
+      {active && reviewId === active.id && !active.conflict && (
         <ReviewDialog
           path={active.path}
           before={active.base}
@@ -593,7 +607,7 @@ export function FileManager({ server, location, onLocationChange, onDirtyChange,
           isNew={active.isNew}
           busy={active.saving}
           error={active.error}
-          onCancel={() => setReviewing(false)}
+          onCancel={() => setReviewId(null)}
           onSave={() => void save(active)}
         />
       )}
@@ -604,20 +618,20 @@ export function FileManager({ server, location, onLocationChange, onDirtyChange,
           content={active.text}
           busy={active.saving}
           error={active.error}
-          onCancel={() => { files.dismissConflict(active.id); setReviewing(false); }}
-          onReload={() => { files.useServerVersion(active.id, active.conflict!); setReviewing(false); }}
+          onCancel={() => { files.dismissConflict(active.id); setReviewId(null); }}
+          onReload={() => { files.useServerVersion(active.id, active.conflict!); setReviewId(null); }}
           onOverwrite={() => void save(active, active.conflict!.revision)}
         />
       )}
-      {active && historyOpen && active.revision !== null && !active.isNew && (
+      {active && historyId === active.id && active.revision !== null && !active.isNew && (
         <HistoryDialog
           serverId={server.id}
           path={active.path}
           draft={draftContent(active)}
           unsaved={activeDirty}
           canRestore={canWrite && !active.saving}
-          onRestore={(content) => { files.replaceDraft(active.id, content); setHistoryOpen(false); setReviewing(true); }}
-          onClose={() => setHistoryOpen(false)}
+          onRestore={(content) => { files.replaceDraft(active.id, content); setHistoryId(null); setReviewId(active.id); }}
+          onClose={() => setHistoryId(null)}
         />
       )}
       {recoveryOpen && (
@@ -627,7 +641,8 @@ export function FileManager({ server, location, onLocationChange, onDirtyChange,
           canDelete={canDelete}
           rootFolders={rootFolders}
           onOpenFolder={(path) => { setRecoveryOpen(false); setShowEditor(false); openFolder(path); }}
-          onRestored={(path) => void refresh(parentPath(path))}
+          replacementError={replacementError}
+          onRestored={(path) => { files.refreshPaths([path]); void refresh(parentPath(path)); }}
           onClose={() => setRecoveryOpen(false)}
         />
       )}
@@ -637,6 +652,7 @@ export function FileManager({ server, location, onLocationChange, onDirtyChange,
           operation={transfer.operation}
           paths={transfer.paths}
           initialFolder={cwd}
+          replacementError={replacementError}
           onResults={(results) => handleTransferResults(transfer.operation, results)}
           onClose={() => setTransfer(null)}
         />
@@ -718,7 +734,7 @@ export function FileManager({ server, location, onLocationChange, onDirtyChange,
           : '@3xl:grid-cols-[13rem_minmax(0,1fr)]'}`}
         >
           {/* Places and folders */}
-          <nav aria-label="Places and folders" className={`min-h-0 overflow-y-auto border-b bg-muted/30 p-2 @3xl:border-b-0 @3xl:border-r ${showEditor ? 'hidden' : ''} ${hasEditor ? '@3xl:hidden @4xl:block' : '@3xl:block'}`}>
+          <nav aria-label="Places and folders" className={`min-h-0 overflow-y-auto border-b bg-muted/30 p-2 @3xl:border-b-0 @3xl:border-r ${showEditor && hasEditor ? 'hidden' : ''} ${hasEditor ? '@3xl:hidden @4xl:block' : '@3xl:block'}`}>
             {places.length > 0 && <>
               <h3 className="hidden px-2 pb-1 pt-1 text-xs font-medium text-muted-foreground @3xl:block">Places</h3>
               <div className="flex gap-1 overflow-x-auto @3xl:mb-3 @3xl:flex-col">
@@ -743,7 +759,7 @@ export function FileManager({ server, location, onLocationChange, onDirtyChange,
           </nav>
 
           {/* Folder contents */}
-          <section aria-label="Folder contents" className={`min-h-0 min-w-0 flex-col @3xl:flex ${showEditor ? 'hidden' : 'flex'} ${hasEditor ? '@3xl:border-r' : ''}`}>
+          <section aria-label="Folder contents" className={`min-h-0 min-w-0 flex-col @3xl:flex ${showEditor && hasEditor ? 'hidden' : 'flex'} ${hasEditor ? '@3xl:border-r' : ''}`}>
             <div className="flex min-w-0 flex-wrap items-center gap-0.5 border-b px-2 py-2 text-sm">
               <button type="button" disabled={busy} onClick={() => openFolder('')} className="rounded px-1.5 py-0.5 font-medium text-muted-foreground hover:bg-secondary hover:text-foreground">server root</button>
               {segments.map((segment, index) => (
@@ -923,10 +939,10 @@ export function FileManager({ server, location, onLocationChange, onDirtyChange,
                 <div className="flex items-center gap-1 border-b px-3 py-1">
                   <span className="mr-auto min-w-0 truncate font-mono text-xs text-muted-foreground" title={active.path}>{active.path}</span>
                   <Button variant="ghost" size="sm" className="h-7 px-2" disabled={active.revision === null} onClick={() => setFinding(true)}><Search />Find</Button>
-                  <Button variant="ghost" size="sm" className="h-7 px-2" disabled={active.revision === null || active.isNew} onClick={() => setHistoryOpen(true)}><History />History</Button>
+                  <Button variant="ghost" size="sm" className="h-7 px-2" disabled={active.revision === null || active.isNew} onClick={() => setHistoryId(active.id)}><History />History</Button>
                 </div>
               )}
-              {active?.error && !active.conflict && !reviewing && <p role="alert" className="border-b px-3 py-2 text-sm text-destructive">{active.error}</p>}
+              {active?.error && !active.conflict && reviewId !== active.id && <p role="alert" className="border-b px-3 py-2 text-sm text-destructive">{active.error}</p>}
               {buffers.map((buffer) => (
                 <div key={buffer.id} id={`file-panel-${buffer.id}`} role="tabpanel" aria-labelledby={`file-tab-${buffer.id}`} hidden={buffer.id !== active?.id} className={buffer.id === active?.id ? 'flex min-h-0 flex-1 flex-col' : undefined}>
                   <CodeEditor

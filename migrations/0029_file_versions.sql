@@ -8,3 +8,4 @@ CREATE TABLE file_versions (
     saved_at TEXT NOT NULL
 );
 CREATE INDEX file_versions_path ON file_versions(server_id, path, id);
+CREATE INDEX file_versions_revision ON file_versions(server_id, revision);

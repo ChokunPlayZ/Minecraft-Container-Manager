@@ -58,9 +58,13 @@ export function useFileBuffers(serverId: string, initialPath: string | null) {
       const file = await api.readFileContent(serverId, path);
       const buffer = find(id);
       // Never replace what was typed while the file was being read again.
-      if (buffer) patch(id, isDirty(buffer) || buffer.saving ? { loading: false } : loaded(file.content, file.revision));
+      if (buffer?.path === path) patch(id, isDirty(buffer) || buffer.saving ? { loading: false } : loaded(file.content, file.revision));
     } catch (err) {
-      patch(id, { loading: false, error: err instanceof ApiError ? err.detail : 'Failed to load file' });
+      const buffer = find(id);
+      if (buffer?.path === path) {
+        const error = err instanceof ApiError ? err.detail : 'Failed to load file';
+        patch(id, { loading: false, error, ...(isDirty(buffer) ? {} : { revision: null }) });
+      }
     }
   }, [serverId, patch]);
 
@@ -74,8 +78,8 @@ export function useFileBuffers(serverId: string, initialPath: string | null) {
     const id = existing?.id ?? nextId.current++;
     if (!existing) commit([...latest.current, blank(id, path)]);
     setActiveId(id);
-    if (existing && (isDirty(existing) || existing.loading || existing.saving)) return;
-    await read(id, path);
+    if (!existing || (!isDirty(existing) && !existing.loading && !existing.saving)) await read(id, path);
+    return find(id)?.revision != null ? id : null;
   }
 
   function create(path: string) {
@@ -117,6 +121,37 @@ export function useFileBuffers(serverId: string, initialPath: string | null) {
     commit(next);
   }
 
+  function refreshPaths(paths: string[]) {
+    for (const buffer of latest.current) {
+      if (paths.some((path) => isWithin(buffer.path, path)) && !isDirty(buffer) && !buffer.saving) {
+        void read(buffer.id, buffer.path);
+      }
+    }
+  }
+
+  function movePath(from: string, to: string) {
+    const destination = latest.current.filter((buffer) => isWithin(buffer.path, to) && !isWithin(buffer.path, from));
+    const dirtyDestinations = new Set(destination.filter(isDirty).map((buffer) => buffer.path));
+    const discarded = new Set(destination.filter((buffer) => !isDirty(buffer)).map((buffer) => buffer.id));
+    const restartReads: FileBuffer[] = [];
+    const next = latest.current.filter((buffer) => !discarded.has(buffer.id)).map((buffer) => {
+      if (!isWithin(buffer.path, from)) return buffer;
+      const path = to + buffer.path.slice(from.length);
+      // A new, unsaved destination can exist only in the editor. Leave the
+      // source draft at its old path if remapping would shadow that draft.
+      if (dirtyDestinations.has(path)) return buffer;
+      const moved = { ...buffer, path };
+      if (buffer.loading) restartReads.push(moved);
+      return moved;
+    });
+    if (activeId !== null && discarded.has(activeId)) {
+      const path = find(activeId)?.path;
+      setActiveId((next.find((buffer) => buffer.path === path) ?? next[0])?.id ?? null);
+    }
+    commit(next);
+    for (const buffer of restartReads) void read(buffer.id, buffer.path);
+  }
+
   return {
     buffers,
     active: buffers.find((buffer) => buffer.id === activeId) ?? null,
@@ -130,9 +165,8 @@ export function useFileBuffers(serverId: string, initialPath: string | null) {
     useServerVersion: (id: number, current: FileContent) => patch(id, loaded(current.content, current.revision)),
     /** Puts other content in the editor, to be reviewed and saved like an edit. */
     replaceDraft: (id: number, content: string) => patch(id, { text: toEditorText(content), format: content }),
-    /** Keeps an open file, or files inside a folder, saving to where they went. */
-    movePath: (from: string, to: string) => commit(latest.current.map((buffer) =>
-      isWithin(buffer.path, from) ? { ...buffer, path: to + buffer.path.slice(from.length) } : buffer)),
+    movePath,
+    refreshPaths,
     within: (paths: string[]) => latest.current.filter((buffer) => paths.some((path) => isWithin(buffer.path, path))),
   };
 }

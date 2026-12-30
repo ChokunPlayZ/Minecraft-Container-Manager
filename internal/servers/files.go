@@ -532,11 +532,16 @@ func (s *Store) RenameExclusive(id, rel, name string) (FileEntry, error) {
 }
 
 func (s *Store) rename(id, rel, name string, exclusive bool) (FileEntry, error) {
-	unlockWorld := s.lockWorld(id, false)
+	ctx := context.Background()
+	unlockWorld := s.lockWorld(id, true)
 	defer unlockWorld()
 	s.fileEditMu.Lock()
 	defer s.fileEditMu.Unlock()
 
+	srv, err := s.Get(ctx, id)
+	if err != nil {
+		return FileEntry{}, err
+	}
 	root, err := s.openDataRoot(id)
 	if err != nil {
 		return FileEntry{}, err
@@ -553,7 +558,11 @@ func (s *Store) rename(id, rel, name string, exclusive bool) (FileEntry, error) 
 	if err = storage.Check(root, target); err != nil {
 		return FileEntry{}, err
 	}
-	ctx := context.Background()
+	if !s.nbtStopped(ctx, srv) {
+		if err = guardWorldPaths(root, rel, target); err != nil {
+			return FileEntry{}, err
+		}
+	}
 	if exclusive {
 		err = storage.Move(ctx, root, rel, root, target)
 	} else {
@@ -622,15 +631,16 @@ func (s *Store) WriteFileContent(id, rel, content string, expectedRevision ...st
 	}
 	defer root.Close()
 	previous, info, readErr := readEditableFile(root, rel)
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		return FileEntry{}, readErr
+	}
+	if !isText([]byte(content)) || (readErr == nil && !isText(previous)) {
+		return FileEntry{}, ErrNotText
+	}
 	if len(expectedRevision) > 0 {
 		current := FileContent{Path: rel}
-		switch {
-		case readErr == nil && !isText(previous), !isText([]byte(content)):
-			return FileEntry{}, ErrNotText
-		case readErr == nil:
+		if readErr == nil {
 			current = textContent(rel, previous)
-		case !errors.Is(readErr, os.ErrNotExist):
-			return FileEntry{}, readErr
 		}
 		if current.Revision != expectedRevision[0] {
 			return FileEntry{}, &FileConflictError{Current: current}
