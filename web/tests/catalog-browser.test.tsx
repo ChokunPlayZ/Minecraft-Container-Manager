@@ -244,4 +244,25 @@ describe('CatalogBrowser multi-provider component', () => {
     expect(screen.getByPlaceholderText(/Paste your CurseForge API key/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Save shared key/i })).toBeInTheDocument();
   });
+
+  it('keeps top padding in the CurseForge search card at wider widths', async () => {
+    const user = userEvent.setup();
+    global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const target = catalogTarget(input);
+      if (target.includes('api.curseforge.com/v1/settings')) {
+        return jsonResponse({ configured: true, source: 'database' });
+      }
+      if (target.includes('api.curseforge.com/v1/mods/search')) {
+        return jsonResponse({ data: [], pagination: { totalCount: 0 } });
+      }
+      return emptyCatalog(input);
+    });
+
+    render(<CatalogBrowser server={mockServer} installedMods={mockInstalledMods} onModInstalled={() => {}} />);
+
+    await user.click(screen.getByRole('button', { name: /CurseForge/i }));
+    const search = await screen.findByPlaceholderText(/Search CurseForge/i);
+    const searchContent = search.closest('div.bg-card')?.firstElementChild;
+    expect(searchContent).toHaveClass('p-4', 'sm:pt-6');
+  });
 });
