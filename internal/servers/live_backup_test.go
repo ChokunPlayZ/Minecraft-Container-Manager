@@ -1,21 +1,32 @@
 package servers
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/docker/docker/pkg/stdcopy"
 	"github.com/mcm-panel/mcm/internal/docker"
 )
 
 type backupConsoleRuntime struct {
 	fakeRuntime
-	log     string
-	replies map[string][]string
+	log             string
+	replies         map[string][]string
+	containerOutput bool
+	output          *bytes.Buffer
+}
+
+func (r *backupConsoleRuntime) LogsSince(_ context.Context, _ string, _ time.Time) (io.ReadCloser, error) {
+	r.output = &bytes.Buffer{}
+	return io.NopCloser(r.output), nil
 }
 
 func (r *backupConsoleRuntime) SendConsole(ctx context.Context, id, command string) error {
@@ -30,6 +41,13 @@ func (r *backupConsoleRuntime) SendConsole(ctx context.Context, id, command stri
 		return errors.New("connection closed before command confirmation")
 	}
 	r.replies[command] = replies[1:]
+	if r.containerOutput {
+		if r.output == nil {
+			return errors.New("container log stream was not opened before sending the command")
+		}
+		_, err := stdcopy.NewStdWriter(r.output, stdcopy.Stdout).Write([]byte(replies[0] + "\n"))
+		return err
+	}
 	f, err := os.OpenFile(r.log, os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
 		return err
@@ -42,14 +60,15 @@ func (r *backupConsoleRuntime) SendConsole(ctx context.Context, id, command stri
 func TestLiveBackupCoordinatesWorldSaving(t *testing.T) {
 	archiveErr := errors.New("archive write failed")
 	for _, tc := range []struct {
-		name        string
-		replies     map[string][]string
-		archiveErr  error
-		cancel      bool
-		wantArchive bool
-		wantErr     error
-		wantDetail  string
-		commands    []string
+		name            string
+		replies         map[string][]string
+		containerOutput bool
+		archiveErr      error
+		cancel          bool
+		wantArchive     bool
+		wantErr         error
+		wantDetail      string
+		commands        []string
 	}{
 		{
 			name: "flush then archive and resume",
@@ -62,9 +81,20 @@ func TestLiveBackupCoordinatesWorldSaving(t *testing.T) {
 			commands:    []string{"save-off", "save-all flush", "save-on"},
 		},
 		{
+			name: "confirm system chat from the container despite an existing log file",
+			replies: map[string][]string{
+				"save-off":       {"> [Not Secure] [Server] Backing up...System chat: Automatic saving is now disabled\n> "},
+				"save-all flush": {"[00:00:00] [Server thread/INFO]: System chat: Saving the game (this may take a moment!)System chat: Saved the game"},
+				"save-on":        {"System chat: Automatic saving is now enabled"},
+			},
+			containerOutput: true,
+			wantArchive:     true,
+			commands:        []string{"save-off", "save-all flush", "save-on"},
+		},
+		{
 			name: "rollback after unconfirmed save-off",
 			replies: map[string][]string{
-				"save-on": {"Saving is already turned on"},
+				"save-on": {"System chat: Saving is already turned on"},
 			},
 			wantErr:    ErrLiveBackupUnavailable,
 			wantDetail: "confirm save-off",
@@ -108,11 +138,21 @@ func TestLiveBackupCoordinatesWorldSaving(t *testing.T) {
 		{
 			name: "preserve already disabled autosaving",
 			replies: map[string][]string{
-				"save-off": {"Saving is already turned off."},
+				"save-off": {"System chat: Saving is already turned off."},
 			},
 			wantErr:    ErrLiveBackupUnavailable,
 			wantDetail: "automatic saving is already off",
 			commands:   []string{"save-off"},
+		},
+		{
+			name: "ignore player chat containing a save confirmation",
+			replies: map[string][]string{
+				"save-off":       {"[Not Secure] <Steve> System chat: Saving is already turned off\nSystem chat: Automatic saving is now disabled"},
+				"save-all flush": {"Saved the game"},
+				"save-on":        {"Automatic saving is now enabled"},
+			},
+			wantArchive: true,
+			commands:    []string{"save-off", "save-all flush", "save-on"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -125,7 +165,7 @@ func TestLiveBackupCoordinatesWorldSaving(t *testing.T) {
 			if err := os.WriteFile(log, []byte("[00:00:00] [Server thread/INFO]: Saved the game\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			runtime := &backupConsoleRuntime{log: log, replies: tc.replies}
+			runtime := &backupConsoleRuntime{log: log, replies: tc.replies, containerOutput: tc.containerOutput}
 			runtime.inspectState = &docker.ContainerState{Status: StateRunning, StartedAt: "original"}
 			s.docker = runtime
 			ctx, cancel := context.WithCancel(context.Background())

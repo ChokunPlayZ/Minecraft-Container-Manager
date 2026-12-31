@@ -83,10 +83,20 @@ func (s *Store) withLiveBackup(ctx context.Context, srv Server, operation func(c
 
 func (s *Store) backupCommand(ctx context.Context, srv Server, command string, timeout time.Duration, confirmations ...string) (string, error) {
 	confirmed := func(output string) string {
-		for line := range strings.SplitSeq(output, "\n") {
-			message := backupLogPrefix.ReplaceAllString(line, "")
-			// RCON can concatenate the initial save message and the result.
-			message = strings.TrimPrefix(message, "Saving the game (this may take a moment!)")
+		const systemChat = "System chat: "
+		for line := range strings.SplitSeq(strings.ReplaceAll(output, "\r", "\n"), "\n") {
+			message := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), ">"))
+			message = backupLogPrefix.ReplaceAllString(message, "")
+			// The console can print a server broadcast and a system reply on one line.
+			if strings.HasPrefix(message, "[Not Secure] [Server] ") {
+				_, message, _ = strings.Cut(message, systemChat)
+			} else {
+				message = strings.TrimPrefix(message, systemChat)
+			}
+			// The console and RCON can concatenate the initial save message and the result.
+			if result, ok := strings.CutPrefix(message, "Saving the game (this may take a moment!)"); ok {
+				message = strings.TrimPrefix(strings.TrimSpace(result), systemChat)
+			}
 			message = strings.TrimSuffix(strings.TrimSpace(message), ".")
 			for _, confirmation := range confirmations {
 				if message == confirmation {

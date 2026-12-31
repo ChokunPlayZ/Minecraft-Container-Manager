@@ -330,19 +330,29 @@ func sparkCommand(serverType string) string {
 	}
 }
 
-// Commands use the shared data directory's current log offset. This works with
-// console stdin and needs no exposed RCON port. Container output is a fallback
-// for servers which do not write latest.log. Reading is bounded, and only bytes
-// appended after issuing the command are considered a response.
+// Record both log cursors before sending the command. Some server consoles emit
+// replies that never reach latest.log. Either source can confirm the command.
 func (s *Store) consoleCommandResponse(ctx context.Context, srv Server, command string, timeout time.Duration, done func(string) bool) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	file, err := s.openServerLog(srv.ID, "logs/latest.log")
-	if err != nil {
-		if runtime, ok := s.docker.(interface {
-			LogsSince(context.Context, string, time.Time) (io.ReadCloser, error)
-		}); ok {
-			return s.consoleCommandResponseStream(ctx, srv, command, done, runtime.LogsSince)
+	file, fileErr := s.openServerLog(srv.ID, "logs/latest.log")
+	if fileErr == nil {
+		defer file.Close()
+		_, fileErr = file.Seek(0, io.SeekEnd)
+	}
+	var stream io.ReadCloser
+	var streamErr error
+	if runtime, ok := s.docker.(interface {
+		LogsSince(context.Context, string, time.Time) (io.ReadCloser, error)
+	}); ok {
+		stream, streamErr = runtime.LogsSince(ctx, srv.ContainerID, time.Now())
+		if stream != nil {
+			defer stream.Close()
+		}
+	}
+	if fileErr != nil && stream == nil {
+		if streamErr != nil {
+			return "", streamErr
 		}
 		client, dialErr := s.rconDial(ctx, srv.ID)
 		if dialErr != nil || client == nil {
@@ -351,13 +361,43 @@ func (s *Store) consoleCommandResponse(ctx context.Context, srv Server, command 
 		defer client.Close()
 		return client.Command(command)
 	}
-	defer file.Close()
-	if _, err := file.Seek(0, io.SeekEnd); err != nil {
-		return "", err
-	}
 	if err := s.SendConsoleCommand(ctx, srv.ID, command); err != nil {
 		return "", err
 	}
+	if stream == nil {
+		return readConsoleResponseFile(ctx, file, done)
+	}
+	if fileErr != nil {
+		return readConsoleResponseStream(ctx, stream, done)
+	}
+	// Keep the sources separate so partial lines and duplicate replies cannot
+	// be combined into a match. An unavailable source cannot mask a reply from
+	// the other one.
+	type response struct {
+		output string
+		err    error
+	}
+	results := make(chan response, 2)
+	go func() {
+		output, err := readConsoleResponseFile(ctx, file, done)
+		results <- response{output: output, err: err}
+	}()
+	go func() {
+		output, err := readConsoleResponseStream(ctx, stream, done)
+		results <- response{output: output, err: err}
+	}()
+	first := <-results
+	if first.err == nil {
+		return first.output, nil
+	}
+	second := <-results
+	if second.err == nil {
+		return second.output, nil
+	}
+	return second.output, errors.Join(first.err, second.err)
+}
+
+func readConsoleResponseFile(ctx context.Context, file io.Reader, done func(string) bool) (string, error) {
 	var out strings.Builder
 	buffer := make([]byte, 8192)
 	ticker := time.NewTicker(100 * time.Millisecond)
@@ -392,12 +432,7 @@ func trimPerformanceOutput(out *strings.Builder) {
 	}
 }
 
-func (s *Store) consoleCommandResponseStream(ctx context.Context, srv Server, command string, done func(string) bool, logs func(context.Context, string, time.Time) (io.ReadCloser, error)) (string, error) {
-	stream, err := logs(ctx, srv.ContainerID, time.Now())
-	if err != nil {
-		return "", err
-	}
-	defer stream.Close()
+func readConsoleResponseStream(ctx context.Context, stream io.Reader, done func(string) bool) (string, error) {
 	reader, writer := io.Pipe()
 	defer reader.Close()
 	go func() { _, err := stdcopy.StdCopy(writer, writer, stream); _ = writer.CloseWithError(err) }()
@@ -414,9 +449,6 @@ func (s *Store) consoleCommandResponseStream(ctx context.Context, srv Server, co
 			}
 		}
 	}()
-	if err := s.SendConsoleCommand(ctx, srv.ID, command); err != nil {
-		return "", err
-	}
 	var out strings.Builder
 	for {
 		select {

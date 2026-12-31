@@ -343,9 +343,10 @@ Choose a backup directory outside server data directories; paths inside the
 server being archived are rejected, including paths through symlinks.
 
 On compatible Java servers, manual and scheduled backups pause world autosaving
-through the console while MCM stages the archive. If the panel is forcibly
-terminated during staging, run `save-on` when the server console is available
-to make sure automatic saving is enabled.
+through the console while MCM stages the archive. MCM can confirm save command
+replies from either the live container console or the server log. If the panel
+is forcibly terminated during staging, run `save-on` when the server console is
+available to make sure automatic saving is enabled.
 
 Existing archives in `MCM_DATA_DIR/backups` remain available for downloads,
 restores, and retention cleanup. To move them, stop the panel and copy the
