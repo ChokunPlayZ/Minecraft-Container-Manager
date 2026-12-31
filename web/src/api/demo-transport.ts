@@ -450,6 +450,7 @@ export function handleMockRequest<T>(path: string, init: RequestInit = {}): T | 
     return {
       exists: true,
       content: mockPropertiesContent,
+      revision: 'demo',
     } as T;
   }
   if (path.startsWith('/api/servers/') && path.endsWith('/mods/download')) {

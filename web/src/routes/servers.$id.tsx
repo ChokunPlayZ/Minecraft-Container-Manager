@@ -37,7 +37,7 @@ import { RequireAuth } from '../components/require-auth';
 import { BackupsPanel } from '../components/backups-panel';
 import { ConsoleViewer } from '../components/console-viewer';
 import { CopyServerDialog } from '../components/copy-server-dialog';
-import { FileManager } from '../components/file-manager';
+import { FileManager, type FileLocation } from '../components/file-manager';
 import { InstallPanel } from '../components/install-panel';
 import { LogBrowser } from '../components/log-browser';
 import { ModsPanel } from '../components/mods-panel';
@@ -64,14 +64,25 @@ import {
 } from '../components/ui/dropdown-menu';
 import { useModal } from '../components/ui/modal';
 
+const LINKED_TABS = ['performance', 'logs', 'players', 'files', 'worlds', 'mods', 'backups', 'schedules', 'settings'] as const;
+type ServerTab = (typeof LINKED_TABS)[number] | 'console' | 'overview';
+
+interface ServerSearch {
+  tab?: (typeof LINKED_TABS)[number];
+  /** The folder and file open in the Files tab. */
+  path?: string;
+  file?: string;
+}
+
+const textParam = (value: unknown) => (typeof value === 'string' && value ? value : undefined);
+
 export const Route = createFileRoute('/servers/$id')({
-  validateSearch: (search: Record<string, unknown>): { tab?: 'schedules' } => ({
-    tab: search.tab === 'schedules' ? 'schedules' : undefined,
-  }),
+  validateSearch: (search: Record<string, unknown>): ServerSearch => {
+    const tab = LINKED_TABS.find((candidate) => candidate === search.tab);
+    return tab === 'files' ? { tab, path: textParam(search.path), file: textParam(search.file) } : { tab };
+  },
   component: ServerDetailRoute,
 });
-
-type ServerTab = 'console' | 'performance' | 'logs' | 'players' | 'files' | 'worlds' | 'mods' | 'backups' | 'schedules' | 'settings' | 'overview';
 
 export function ServerDetailRoute() {
   const { id } = Route.useParams();
@@ -103,16 +114,41 @@ function ServerDetail({ id }: { id: string }) {
   const [copiedAddress, setCopiedAddress] = useState(false);
   const [copyDialogOpen, setCopyDialogOpen] = useState(false);
   const { confirm, dialog } = useModal();
-  const [nbtDirty, setNBTDirty] = useState(false);
+  // Only the open tab can hold unsaved edits. Refs let a confirmed discard take
+  // effect before the navigation that follows it.
+  const nbtDirty = useRef(false);
+  const textDirty = useRef(false);
+  const setNBTDirty = useCallback((dirty: boolean) => { nbtDirty.current = dirty; }, []);
+  const setTextDirty = useCallback((dirty: boolean) => { textDirty.current = dirty; }, []);
+  async function confirmDiscard(keepsText = false) {
+    const nbtOnly = keepsText || !textDirty.current;
+    const discard = await confirm(`Discard unsaved ${nbtOnly ? 'NBT changes' : 'changes'}?`, { title: 'Discard changes', confirmLabel: 'Discard', destructive: true });
+    if (discard) {
+      nbtDirty.current = false;
+      if (!keepsText) textDirty.current = false;
+    }
+    return discard;
+  }
   useBlocker({
-    shouldBlockFn: async () => nbtDirty && !(await confirm('Discard unsaved NBT changes before leaving this server?', { title: 'Discard changes', confirmLabel: 'Discard', destructive: true })),
-    enableBeforeUnload: false,
+    shouldBlockFn: async ({ current, next }) => {
+      // Moving between folders keeps open text files, but closes the NBT editor.
+      const withinFiles = current.pathname === next.pathname
+        && (current.search as ServerSearch).tab === 'files' && (next.search as ServerSearch).tab === 'files';
+      if (!nbtDirty.current && (withinFiles || !textDirty.current)) return false;
+      return !(await confirmDiscard(withinFiles));
+    },
+    enableBeforeUnload: () => nbtDirty.current || textDirty.current,
   });
   async function switchTab(next: ServerTab) {
     if (next === tab) return;
-    if (nbtDirty && !(await confirm('Discard unsaved NBT changes?', { title: 'Discard changes', confirmLabel: 'Discard', destructive: true }))) return;
-    setNBTDirty(false);
+    if ((nbtDirty.current || textDirty.current) && !(await confirmDiscard())) return;
     setTab(next);
+    void navigate({ to: '/servers/$id', params: { id }, search: { tab: LINKED_TABS.find((candidate) => candidate === next) }, resetScroll: false });
+  }
+
+  const fileLocation = { path: search.path, file: search.file };
+  function openFileLocation(location: FileLocation, options: { replace: boolean }) {
+    void navigate({ to: '/servers/$id', params: { id }, search: { tab: 'files', ...location }, replace: options.replace, resetScroll: false });
   }
 
   const [dnsAddress, setDnsAddress] = useState<string>('');
@@ -217,6 +253,7 @@ function ServerDetail({ id }: { id: string }) {
     if (!confirmed) return;
     try {
       await api.deleteServer(server.id);
+      nbtDirty.current = textDirty.current = false; // nothing left to save them to
       if (mounted.current) void navigate({ to: '/dashboard', replace: true });
     } catch (err) {
       setError(err instanceof ApiError ? err.detail : 'Failed to delete server');
@@ -662,7 +699,14 @@ function ServerDetail({ id }: { id: string }) {
           )}
 
           {effectiveTab === 'files' && (
-            <FileManager key={server.id} server={{ ...server, state }} onNBTDirtyChange={setNBTDirty} />
+            <FileManager
+              key={server.id}
+              server={{ ...server, state }}
+              location={fileLocation}
+              onLocationChange={openFileLocation}
+              onDirtyChange={setTextDirty}
+              onNBTDirtyChange={setNBTDirty}
+            />
           )}
 
           {effectiveTab === 'mods' && (
@@ -700,7 +744,7 @@ function ServerDetail({ id }: { id: string }) {
               </div>
 
               <div className="pt-2">
-                {can('files.read', id) && <PropertiesEditor key={server.id} server={server} />}
+                {can('files.read', id) && <PropertiesEditor key={server.id} server={server} onDirtyChange={setTextDirty} />}
               </div>
             </div>
           )}

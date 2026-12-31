@@ -128,6 +128,24 @@ func OpenListedRegular(root *os.Root, name string) (*os.File, error) {
 
 // Write publishes only complete files; a failed copy never truncates an existing file.
 func Write(ctx context.Context, root *os.Root, name string, src io.Reader, limit int64, mode fs.FileMode) (int64, error) {
+	return publishFile(ctx, root, name, src, limit, mode, nil)
+}
+
+// Replace is Write for edits: an existing file keeps its permissions and owner.
+// The mode applies only to new files.
+func Replace(ctx context.Context, root *os.Root, name string, src io.Reader, limit int64, mode fs.FileMode) (int64, error) {
+	clean, err := Clean(name)
+	if err != nil {
+		return 0, err
+	}
+	original, err := root.Lstat(clean)
+	if err != nil || !original.Mode().IsRegular() {
+		original = nil
+	}
+	return publishFile(ctx, root, clean, src, limit, mode, original)
+}
+
+func publishFile(ctx context.Context, root *os.Root, name string, src io.Reader, limit int64, mode fs.FileMode, original fs.FileInfo) (int64, error) {
 	name, err := Clean(name)
 	if err != nil || name == "." {
 		return 0, ErrUnsafe
@@ -147,6 +165,10 @@ func Write(ctx context.Context, root *os.Root, name string, src io.Reader, limit
 	n, err := io.Copy(f, io.LimitReader(&contextReader{ctx, src}, pastLimit(limit)))
 	if err == nil && n > limit {
 		err = fmt.Errorf("file exceeds %d byte limit", limit)
+	}
+	if err == nil && original != nil {
+		keepOwner(f, original)
+		err = f.Chmod(original.Mode().Perm())
 	}
 	if err == nil {
 		err = f.Sync()

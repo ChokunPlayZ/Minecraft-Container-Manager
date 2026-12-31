@@ -71,14 +71,6 @@ func fileRevision(content string) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
 }
 
-func (s *Store) readFileSnapshot(id, rel string) (FileContent, error) {
-	content, err := s.ReadFileContent(id, rel)
-	if err != nil {
-		return FileContent{}, err
-	}
-	return FileContent{Path: rel, Content: content, Revision: fileRevision(content), Exists: true}, nil
-}
-
 func (s *Store) ReadFileSnapshot(id, rel string) (FileContent, error) {
 	unlock := s.lockWorld(id, false)
 	defer unlock()
@@ -531,19 +523,32 @@ func (s *Store) Mkdir(id, rel string) (FileEntry, error) {
 	return rootedEntry(root, rel)
 }
 func (s *Store) Rename(id, rel, name string) (FileEntry, error) {
-	unlockWorld := s.lockWorld(id, false)
-	defer unlockWorld()
+	return s.rename(id, rel, name, false)
+}
 
+// RenameExclusive is Rename, except that it never replaces an existing file.
+func (s *Store) RenameExclusive(id, rel, name string) (FileEntry, error) {
+	return s.rename(id, rel, name, true)
+}
+
+func (s *Store) rename(id, rel, name string, exclusive bool) (FileEntry, error) {
+	ctx := context.Background()
+	unlockWorld := s.lockWorld(id, true)
+	defer unlockWorld()
+	s.fileEditMu.Lock()
+	defer s.fileEditMu.Unlock()
+
+	srv, err := s.Get(ctx, id)
+	if err != nil {
+		return FileEntry{}, err
+	}
 	root, err := s.openDataRoot(id)
 	if err != nil {
 		return FileEntry{}, err
 	}
 	defer root.Close()
 	rel, err = safeRel(rel)
-	if err != nil || rel == "." {
-		return FileEntry{}, ErrInvalidPath
-	}
-	if name == "" || name == "." || name == ".." || path.Base(name) != name || strings.Contains(name, "\\") {
+	if err != nil || rel == "." || !validEntryName(name) {
 		return FileEntry{}, ErrInvalidPath
 	}
 	target := path.Join(path.Dir(rel), name)
@@ -553,9 +558,20 @@ func (s *Store) Rename(id, rel, name string) (FileEntry, error) {
 	if err = storage.Check(root, target); err != nil {
 		return FileEntry{}, err
 	}
-	if err = root.Rename(rel, target); err != nil {
+	if !s.nbtStopped(ctx, srv) {
+		if err = guardWorldPaths(root, rel, target); err != nil {
+			return FileEntry{}, err
+		}
+	}
+	if exclusive {
+		err = storage.Move(ctx, root, rel, root, target)
+	} else {
+		err = root.Rename(rel, target)
+	}
+	if err != nil {
 		return FileEntry{}, err
 	}
+	s.moveFileHistory(ctx, id, rel, target)
 	return rootedEntry(root, target)
 }
 func (s *Store) OpenFileForDownload(id, rel string) (*os.File, string, error) {
@@ -614,38 +630,54 @@ func (s *Store) WriteFileContent(id, rel, content string, expectedRevision ...st
 		return FileEntry{}, err
 	}
 	defer root.Close()
+	previous, info, readErr := readEditableFile(root, rel)
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		return FileEntry{}, readErr
+	}
+	if !isText([]byte(content)) || (readErr == nil && !isText(previous)) {
+		return FileEntry{}, ErrNotText
+	}
 	if len(expectedRevision) > 0 {
-		current, err := s.readFileSnapshotLocked(root, rel)
-		if errors.Is(err, os.ErrNotExist) || errors.Is(err, ErrPathNotFound) {
-			current = FileContent{Path: rel}
-		} else if err != nil {
-			return FileEntry{}, err
+		current := FileContent{Path: rel}
+		if readErr == nil {
+			current = textContent(rel, previous)
 		}
 		if current.Revision != expectedRevision[0] {
 			return FileEntry{}, &FileConflictError{Current: current}
 		}
 	}
-	if _, err = storage.Write(context.Background(), root, rel, strings.NewReader(content), maxEditBytes, 0644); err != nil {
-		return FileEntry{}, err
+	ctx := context.Background()
+	if readErr != nil || string(previous) != content {
+		if readErr == nil {
+			// Saving promises that the replaced text can be recovered.
+			if err = s.recordFileVersion(ctx, id, rel, previous, info.ModTime()); err != nil {
+				return FileEntry{}, fmt.Errorf("keep previous version: %w", err)
+			}
+		}
+		if _, err = storage.Replace(ctx, root, rel, strings.NewReader(content), maxEditBytes, 0644); err != nil {
+			return FileEntry{}, err
+		}
+		// Also keep the saved text, in case the game server rewrites the file.
+		if err = s.recordFileVersion(ctx, id, rel, []byte(content), time.Now()); err != nil {
+			log.Printf("[servers] record saved version server=%s path=%q: %v", id, rel, err)
+		}
 	}
 	entry, err := rootedEntry(root, rel)
 	entry.Revision = fileRevision(content)
 	return entry, err
 }
 
+func textContent(rel string, data []byte) FileContent {
+	return FileContent{Path: rel, Content: string(data), Revision: fileRevision(string(data)), Exists: true}
+}
+
 func (s *Store) readFileSnapshotLocked(root *os.Root, rel string) (FileContent, error) {
-	f, err := storage.OpenRegular(root, rel)
+	data, _, err := readEditableFile(root, rel)
 	if err != nil {
 		return FileContent{}, err
 	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxEditBytes+1))
-	if err != nil {
-		return FileContent{}, err
+	if !isText(data) {
+		return FileContent{}, ErrNotText
 	}
-	if int64(len(data)) > maxEditBytes {
-		return FileContent{}, ErrReadTooLarge
-	}
-	content := string(data)
-	return FileContent{Path: rel, Content: content, Revision: fileRevision(content), Exists: true}, nil
+	return textContent(rel, data), nil
 }

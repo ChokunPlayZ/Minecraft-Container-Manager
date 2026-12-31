@@ -883,6 +883,7 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 	if err != nil {
 		return fmt.Errorf("delete server: %w", err)
 	}
+	s.removePanelFiles(id)
 	s.InvalidateModUpdatesCache(id)
 	invalidateManifestPrefix(s.dataPath(id))
 	s.diskMu.Lock()

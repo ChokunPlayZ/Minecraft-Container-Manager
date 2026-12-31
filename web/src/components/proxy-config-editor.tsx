@@ -15,9 +15,9 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import { api, ApiError } from '../api/client';
+import { api, ApiError, FileConflictError } from '../api/client';
 import { usePermissions } from '../lib/auth';
-import type { Server } from '../api/types';
+import type { FileContent, Server } from '../api/types';
 import {
   DEFAULT_BUNGEE_YAML,
   DEFAULT_VELOCITY_TOML,
@@ -32,6 +32,8 @@ import {
   serializeVelocityToml,
 } from '../lib/proxy-config';
 import { decodeDesignerValue } from '../lib/server-properties';
+import { restoreFormat, toEditorText } from '../lib/text-format';
+import { FileConflictDialog } from './file-conflict-dialog';
 import { MotdDesigner } from './motd-designer';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
@@ -45,7 +47,7 @@ import { Textarea } from './ui/textarea';
 // The shared Select omits empty values, so the placeholder needs one of its own.
 const NO_PANEL_SERVER = 'none';
 
-export function ProxyConfigEditor({ server }: { server: Server }) {
+export function ProxyConfigEditor({ server, onDirtyChange }: { server: Server; onDirtyChange?: (dirty: boolean) => void }) {
   const isVelocity = server.server_type === 'velocity';
   const defaultTemplate = isVelocity ? DEFAULT_VELOCITY_TOML : DEFAULT_BUNGEE_YAML;
   const configFileName = isVelocity ? 'velocity.toml' : 'config.yml';
@@ -65,6 +67,8 @@ export function ProxyConfigEditor({ server }: { server: Server }) {
   const [maxPlayersDraft, setMaxPlayersDraft] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [revision, setRevision] = useState('');
+  const [conflict, setConflict] = useState<FileContent | null>(null);
   const [saved, setSaved] = useState(false);
 
   // View & Tab
@@ -121,6 +125,7 @@ export function ProxyConfigEditor({ server }: { server: Server }) {
       setRawContent(content);
       setInitialContent(content);
       setMissing(!props.content);
+      setRevision(props.revision);
       setMaxPlayersDraft(null);
       setSaved(false);
       openForm(content);
@@ -148,6 +153,10 @@ export function ProxyConfigEditor({ server }: { server: Server }) {
   }, [viewMode, config, rawContent, serialize]);
 
   const isDirty = loaded && (draft.content !== initialContent || draft.error !== null);
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+    return () => onDirtyChange?.(false);
+  }, [isDirty, onDirtyChange]);
   const canSave = loaded && !draft.error && (isDirty || missing);
 
   async function reload() {
@@ -176,18 +185,30 @@ export function ProxyConfigEditor({ server }: { server: Server }) {
     setViewMode(mode);
   };
 
-  const handleSave = async () => {
+  const showSaved = (content: string, savedRevision: string) => {
+    setRawContent(content);
+    setInitialContent(content);
+    setMissing(false);
+    setRevision(savedRevision);
+    setConflict(null);
+    setMaxPlayersDraft(null);
+    openForm(content);
+  };
+
+  const handleSave = async (expectedRevision = revision) => {
     setBusy(true);
     setError(null);
     setSaved(false);
     try {
-      const res = await api.saveProperties(server.id, draft.content);
-      setRawContent(res.content);
-      setInitialContent(res.content);
-      setMissing(false);
-      openForm(res.content);
+      const res = await api.saveProperties(server.id, draft.content, expectedRevision);
+      showSaved(res.content, res.revision);
       setSaved(true);
     } catch (err) {
+      if (err instanceof FileConflictError) {
+        setConflict(err.current);
+        setError(conflict ? 'The file changed again. Review the updated comparison before saving.' : null);
+        return;
+      }
       setError(err instanceof ApiError ? err.detail : `Failed to save ${configFileName}`);
     } finally {
       setBusy(false);
@@ -377,7 +398,7 @@ export function ProxyConfigEditor({ server }: { server: Server }) {
           </div>
         </div>
 
-        {[error, draft.error, parseError && `${parseError} Easy Config is unavailable until the raw file is fixed.`]
+        {[conflict ? null : error, draft.error, parseError && `${parseError} Easy Config is unavailable until the raw file is fixed.`]
           .filter(Boolean)
           .map((message) => (
             <div key={message} className="mt-3 flex items-center gap-2 rounded-lg bg-destructive/10 p-2.5 text-xs text-destructive">
@@ -394,6 +415,18 @@ export function ProxyConfigEditor({ server }: { server: Server }) {
 
       <CardContent className="p-6">
         {dialog}
+        {conflict && (
+          <FileConflictDialog
+            key={conflict.revision}
+            current={{ ...conflict, content: toEditorText(conflict.content) }}
+            content={toEditorText(draft.content)}
+            busy={busy}
+            error={error}
+            onCancel={() => { setConflict(null); setError(null); }}
+            onReload={() => { showSaved(conflict.content, conflict.revision); setError(null); }}
+            onOverwrite={() => void handleSave(conflict.revision)}
+          />
+        )}
         {!loaded ? (
           <p className="text-xs text-muted-foreground">{busy ? 'Loading…' : `${configFileName} is not loaded.`}</p>
         ) : viewMode === 'raw' || !config ? (
@@ -404,9 +437,9 @@ export function ProxyConfigEditor({ server }: { server: Server }) {
               <span className="font-mono">{rawContent.split('\n').length} lines</span>
             </div>
             <Textarea
-              value={rawContent}
+              value={toEditorText(rawContent)}
               onChange={(e) => {
-                setRawContent(e.target.value);
+                setRawContent(restoreFormat(initialContent, e.target.value));
                 setParseError(null);
                 setSaved(false);
               }}

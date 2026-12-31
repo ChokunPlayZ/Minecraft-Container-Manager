@@ -97,6 +97,9 @@ type ServerProperties struct {
 	Exists     bool   `json:"exists"`
 	FileName   string `json:"file_name"`
 	ServerType string `json:"server_type"`
+	// Revision identifies the content, like FileContent.Revision. It is empty
+	// when the file does not exist.
+	Revision string `json:"revision"`
 }
 
 // ConfigFileNameFor returns the configuration filename for a server type.
@@ -127,22 +130,24 @@ func (s *Store) propertiesPath(id string) (string, string, string) {
 // is false and Content is empty so the UI can still render an editor.
 func (s *Store) GetProperties(id string) (ServerProperties, error) {
 	_, fileName, srvType := s.propertiesPath(id)
-	content, err := s.ReadFileContent(id, fileName)
+	file, err := s.ReadFileSnapshot(id, fileName)
 	if err != nil {
 		if os.IsNotExist(err) || errors.Is(err, ErrPathNotFound) {
 			return ServerProperties{Content: "", Exists: false, FileName: fileName, ServerType: srvType}, nil
 		}
 		return ServerProperties{FileName: fileName, ServerType: srvType}, err
 	}
-	return ServerProperties{Content: content, Exists: true, FileName: fileName, ServerType: srvType}, nil
+	return ServerProperties{Content: file.Content, Exists: true, FileName: fileName, ServerType: srvType, Revision: file.Revision}, nil
 }
 
 // SaveProperties writes the full configuration content for a server,
-// creating the data directory and file if they do not exist yet.
-func (s *Store) SaveProperties(id, content string) (ServerProperties, error) {
+// creating the data directory and file if they do not exist yet. Given an
+// expected revision, it refuses to replace anything else.
+func (s *Store) SaveProperties(id, content string, expectedRevision ...string) (ServerProperties, error) {
 	_, fileName, srvType := s.propertiesPath(id)
-	if _, err := s.WriteFileContent(id, fileName, content); err != nil {
+	entry, err := s.WriteFileContent(id, fileName, content, expectedRevision...)
+	if err != nil {
 		return ServerProperties{}, err
 	}
-	return ServerProperties{Content: content, Exists: true, FileName: fileName, ServerType: srvType}, nil
+	return ServerProperties{Content: content, Exists: true, FileName: fileName, ServerType: srvType, Revision: entry.Revision}, nil
 }

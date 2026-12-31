@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/mcm-panel/mcm/internal/auth"
 	"github.com/mcm-panel/mcm/internal/db"
 	"github.com/mcm-panel/mcm/internal/servers"
 )
@@ -52,6 +54,8 @@ func TestFileContentRevisionAPI(t *testing.T) {
 		}
 		req := httptest.NewRequest(http.MethodPut, "/", bytes.NewReader(body))
 		req.SetPathValue("id", "id")
+		user := auth.User{Access: auth.Access{Role: "custom", Permissions: []string{"servers.view", "files.read", "files.write"}, ServerIDs: []string{"id"}}}
+		req = req.WithContext(context.WithValue(req.Context(), ctxUser, user))
 		res := httptest.NewRecorder()
 		s.handleWriteFileContent(res, req)
 		return res
